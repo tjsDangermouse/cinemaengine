@@ -229,11 +229,14 @@ bool checkNal(const uint8_t* nal, int size, std::string& err) {
 
 // Copies vdr_dm_data_payload (CM v2.9 and, if present, CM v4.0 extension blocks) unchanged,
 // re-emitting only the byte alignment that comes before each list of extension blocks.
-std::string copyDm(const std::vector<uint8_t>& rbsp, const Parsed& p, BitWriter& w, std::string* levels = nullptr) {
+std::string copyDm(const std::vector<uint8_t>& rbsp, const Parsed& p, BitWriter& w, std::string* levels = nullptr,
+                   std::vector<ExtBlock>* blocks = nullptr, int* sceneRefresh = nullptr) {
     BitReader b(rbsp.data(), p.crcByte);
     b.skip(p.dmStart);
     size_t fixedStart = b.pos();
-    b.ue(); b.ue(); b.ue();                // affected/current dm_metadata_id, scene_refresh_flag
+    b.ue(); b.ue();                        // affected/current dm_metadata_id
+    uint32_t refresh = b.ue();             // scene_refresh_flag
+    if (sceneRefresh) *sceneRefresh = static_cast<int>(refresh);
     b.skip(9 * 16 + 3 * 32 + 9 * 16);      // YCC->RGB coefficients and offsets, RGB->LMS
     b.skip(16 + 16 + 16 + 32);             // signal_eotf and its parameters
     b.skip(5 + 2 + 2 + 2 + 12 + 12 + 10);  // bit depth, colour space, chroma, range, source PQ, diagonal
@@ -256,6 +259,11 @@ std::string copyDm(const std::vector<uint8_t>& rbsp, const Parsed& p, BitWriter&
                 uint32_t len = b.ue();
                 uint32_t level = b.u(8);  // ext_block_level
                 if (levels) *levels += (levels->empty() || levels->back() == ' ' ? "" : " ") + std::to_string(level);
+                if (blocks) {
+                    BitWriter pw;
+                    if (b.pos() + static_cast<size_t>(len) * 8 <= p.crcByte * 8) pw.copy(rbsp.data(), b.pos(), static_cast<size_t>(len) * 8);
+                    blocks->push_back(ExtBlock{static_cast<int>(level), !first, pw.bytes()});
+                }
                 b.skip(static_cast<size_t>(len) * 8);
                 if (b.overrun()) return "DM extension block truncated";
             }
@@ -300,6 +308,19 @@ RpuInfo classifyRpu(const uint8_t* nal, int size) {
     }
     r.el = p.disableResidual ? ElType::NoResidual : p.nlqIdentity ? ElType::Mel : ElType::Fel;
     return r;
+}
+
+bool readExtBlocks(const uint8_t* nal, int size, std::vector<ExtBlock>& blocks, int& sceneRefresh, std::string& err) {
+    if (!checkNal(nal, size, err)) return false;
+    std::vector<uint8_t> rbsp = unescape(nal, size, 3);
+    Parsed p;
+    err = parse(rbsp, p);
+    if (!err.empty()) return false;
+    if (!p.dmPresent) { err = "RPU has no DM data"; return false; }
+    BitWriter scratch;
+    blocks.clear();
+    err = copyDm(rbsp, p, scratch, nullptr, &blocks, &sceneRefresh);
+    return err.empty();
 }
 
 bool convertToProfile81(const uint8_t* nal, int size, std::vector<uint8_t>& out, std::string& err) {

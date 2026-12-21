@@ -81,6 +81,16 @@ class VideoPlannerTest {
         assertEquals(VideoPlanner.DV_P7_AUTO, ok(VideoPlanner.plan(cfg(dv = 7, compat = 6).copy(dvP7El = "fel"), noP8)).dvMode)
     }
 
+    @Test fun hdr10TestPathPlaysTheBaseLayerForAnyDolbyVisionProfileExceptIpt() {
+        for (dv in listOf(7, 8)) {
+            val p = ok(VideoPlanner.plan(cfg(dv = dv, compat = if (dv == 7) 6 else 1), fireTv, hdr10Only = true))
+            assertEquals("OMX.MTK.VIDEO.DECODER.HEVC", p.decoderName)
+            assertEquals(VideoPlanner.DV_STRIP, p.dvMode)
+        }
+        // Profile 5 (IPT-PQ base layer) has no HDR10 picture: the Dolby Vision decoder still plays it.
+        assertEquals("video/dolby-vision", ok(VideoPlanner.plan(cfg(dv = 5, compat = 0), fireTv, hdr10Only = true)).mime)
+    }
+
     @Test fun untaggedDolbyVisionBaseLayerTakesItsColourFromTheCompatibilityId() {
         val untagged = cfg(dv = 7, compat = 6, trc = VideoConfig.AVCOL_TRC_UNSPECIFIED, mastering = null)
             .copy(colorPrimaries = VideoConfig.AVCOL_PRI_UNSPECIFIED)

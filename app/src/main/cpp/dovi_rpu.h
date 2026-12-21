@@ -32,6 +32,16 @@ RpuInfo classifyRpu(const uint8_t* nal, int size);
 // recomputed and emulation prevention re-applied. [out] gets the new NAL unit, header included.
 bool convertToProfile81(const uint8_t* nal, int size, std::vector<uint8_t>& out, std::string& err);
 
+// One DM extension block (e.g. level 1 = per-shot min/avg/max PQ, level 2 = trims), for
+// diagnostics: its payload bits (ext_block_length bytes' worth) copied out byte-aligned.
+struct ExtBlock {
+    int level = 0;
+    bool cmV40 = false;
+    std::vector<uint8_t> payload;
+};
+// The DM extension blocks and scene_refresh_flag of one RPU NAL unit (as classifyRpu takes).
+bool readExtBlocks(const uint8_t* nal, int size, std::vector<ExtBlock>& blocks, int& sceneRefresh, std::string& err);
+
 const char* elTypeName(ElType t);
 
 }  // namespace dovi

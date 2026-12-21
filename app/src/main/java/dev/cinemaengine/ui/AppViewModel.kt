@@ -643,8 +643,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Where the next Player start begins (tests: --ei startsec N), 0 = the beginning. */
     @Volatile private var playerStartUs = 0L
 
-    fun playFilm(audio: AudioStreamInfo? = null, audioMode: OutputMode = OutputMode.D_AUTO, startUs: Long = 0) {
+    /** Test: play a Dolby Vision film as its HDR10 base layer (VideoPlanner.plan hdr10Only). */
+    @Volatile private var playerHdr10Only = false
+
+    fun playFilm(audio: AudioStreamInfo? = null, audioMode: OutputMode = OutputMode.D_AUTO, startUs: Long = 0, hdr10Only: Boolean = false) {
         playerStartUs = startUs
+        playerHdr10Only = hdr10Only
         val s = _session.value ?: return
         val a = audio ?: s.info.audio.firstOrNull { it.isDefault } ?: s.info.audio.firstOrNull() ?: return
         stop()
@@ -805,7 +809,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val json = NativeBridge.selectVideo(s.handle, v.index)
             if (!JSONObject(json).optBoolean("ok")) return error("Video: ${JSONObject(json).optString("error")}")
             val config = VideoConfig.parse(json)
-            val plan = when (val p = VideoPlanner.plan(config, VideoEngine.decoderCandidates())) {
+            val plan = when (val p = VideoPlanner.plan(config, VideoEngine.decoderCandidates(), hdr10Only = playerHdr10Only)) {
                 is VideoPlanner.Result.Ok -> p.plan
                 is VideoPlanner.Result.Error -> return error("Video: ${p.message}")
             }

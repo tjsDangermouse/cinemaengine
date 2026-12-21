@@ -152,7 +152,11 @@ object VideoPlanner {
     const val DV_P7_AUTO = 2
     const val DV_TO_P81 = 3
 
-    fun plan(c: VideoConfig, decoders: List<DecoderCandidate>): Result {
+    /**
+     * [hdr10Only]: a test path for Dolby Vision films (e.g. to see whether a black-level flicker comes
+     * from Dolby Vision processing): the HDR10 base layer on the HEVC decoder, RPU and EL dropped.
+     */
+    fun plan(c: VideoConfig, decoders: List<DecoderCandidate>, hdr10Only: Boolean = false): Result {
         // Only hardware, non-secure decoders: software decoding is never a fallback for video.
         val usable = decoders.filter { it.hardware && !it.secure }
         fun firstFor(mime: String, profile: Int? = null) =
@@ -160,6 +164,11 @@ object VideoPlanner {
 
         val notes = mutableListOf<String>()
         val dv = c.dvProfile
+        if (dv != null && c.mime == "video/hevc" && hdr10Only && c.dvBlCompatibilityId != 0) {
+            val base = firstFor("video/hevc") ?: return Result.Error("No hardware HEVC decoder")
+            notes += "Test: Dolby Vision P$dv played as its HDR10 base layer (Dolby Vision metadata dropped)."
+            return Result.Ok(VideoPlan(base.name, "video/hevc", null, null, "${hdrLabel(c)} (Dolby Vision off, test)", notes, dvMode = DV_STRIP))
+        }
         if (dv != null && c.mime == "video/hevc") {
             val dvConst = when (dv) {
                 5 -> DV_PROFILE_DVHE_STN

@@ -67,6 +67,14 @@ fun TracksScreen(vm: AppViewModel) {
                         subtitle = "Same, with the codec's own AudioTrack encoding (Fire OS packs it for HDMI)",
                     )
                 }
+                if (info.video.firstOrNull()?.dolbyVisionProfile != null) {
+                    FocusButton(
+                        "Play film as HDR10 (test)",
+                        { vm.playFilm(default, hdr10Only = true) },
+                        Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                        subtitle = "Dolby Vision off: the HDR10 picture only, to compare with the Dolby Vision version",
+                    )
+                }
                 val match by vm.matchFrameRate.collectAsState()
                 FocusButton(
                     "Match frame rate: ${if (match) "On" else "Off"}",

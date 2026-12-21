@@ -81,17 +81,27 @@ fun FocusButton(
     textColor: Color? = null,
 ) {
     val shape = RoundedCornerShape(8.dp)
+    // The highlight follows the real focus state, not only Surface's focus interaction: that
+    // interaction can be missed when focus is requested as the screen appears (seen on the track
+    // screen after opening a film from the library), leaving a focused button drawn as unfocused.
+    var focused by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+    val focusedBorder = Border(BorderStroke(3.dp, Palette.Accent), shape = shape)
     Surface(
         onClick = onClick,
         enabled = enabled,
         // Disabled controls are skipped by D-pad navigation instead of trapping focus.
         modifier = modifier
             .then(if (minWidth > 0.dp) Modifier.width(minWidth) else Modifier)
+            .onFocusChanged { focused = it.hasFocus }
             .focusProperties { canFocus = enabled },
         shape = ClickableSurfaceDefaults.shape(shape = shape),
         colors = ClickableSurfaceDefaults.colors(
-            containerColor = if (selected) Palette.Selected else Palette.Panel,
-            contentColor = if (selected) Palette.Accent else Palette.Text,
+            containerColor = when {
+                focused -> Palette.PanelFocused
+                selected -> Palette.Selected
+                else -> Palette.Panel
+            },
+            contentColor = if (focused || selected) Palette.Accent else Palette.Text,
             focusedContainerColor = Palette.PanelFocused,
             focusedContentColor = Palette.Accent,
             pressedContainerColor = Palette.PanelFocused,
@@ -100,8 +110,12 @@ fun FocusButton(
             disabledContentColor = Palette.Muted.copy(alpha = 0.6f),
         ),
         border = ClickableSurfaceDefaults.border(
-            border = if (selected) Border(BorderStroke(1.dp, Palette.Accent.copy(alpha = 0.6f)), shape = shape) else Border.None,
-            focusedBorder = Border(BorderStroke(3.dp, Palette.Accent), shape = shape),
+            border = when {
+                focused -> focusedBorder
+                selected -> Border(BorderStroke(1.dp, Palette.Accent.copy(alpha = 0.6f)), shape = shape)
+                else -> Border.None
+            },
+            focusedBorder = focusedBorder,
         ),
         scale = ClickableSurfaceDefaults.scale(focusedScale = 1.04f),
     ) {

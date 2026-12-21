@@ -243,6 +243,12 @@ std::string AudioSession::selectVideo(int streamIndex) {
         return fail(std::string(bsfName) + " init failed: " + av_err_str(r));
     }
     videoBsfDrained_ = true;
+    hevcLengthSize_ = 0;
+    // hvcC (version 1, at least 23 bytes): lengthSizeMinusOne is in byte 21. Annex-B extradata
+    // means the packets are Annex-B already and pass through the filter unchanged.
+    if (par->codec_id == AV_CODEC_ID_HEVC && par->extradata_size >= 23 && par->extradata[0] == 1) {
+        hevcLengthSize_ = (par->extradata[21] & 3) + 1;
+    }
 
     j.kv("ok", true);
     j.kv("stream", streamIndex);
@@ -310,6 +316,120 @@ std::string AudioSession::selectVideo(int streamIndex) {
     return j.str();
 }
 
+namespace {
+// Unsigned Exp-Golomb from a NAL payload (emulation-prevention bytes are rare this early and ignored).
+int readUe(const uint8_t* p, int size, int bitPos) {
+    int zeros = 0;
+    auto bit = [&](int i) { return (i / 8 < size) ? (p[i / 8] >> (7 - i % 8)) & 1 : 1; };
+    while (bit(bitPos) == 0 && zeros < 31) { zeros++; bitPos++; }
+    bitPos++;
+    int v = 0;
+    for (int i = 0; i < zeros; i++) v = (v << 1) | bit(bitPos++);
+    return (1 << zeros) - 1 + v;
+}
+}  // namespace
+
+std::string AudioSession::trackParameterSets(const uint8_t* d, int size, bool hevc) {
+    std::string change;
+    std::map<int, std::vector<uint8_t>> packetSets;
+    auto nextStart = [&](int from) {
+        for (int k = from; k + 3 <= size; k++)
+            if (d[k] == 0 && d[k + 1] == 0 && d[k + 2] == 1) return k;
+        return -1;
+    };
+    int s = nextStart(0);
+    while (s >= 0) {
+        int b = s + 3;
+        int e = nextStart(b);
+        int end = e < 0 ? size : e;
+        while (end > b && d[end - 1] == 0) end--;  // trailing zero of a 4-byte start code
+        if (end - b >= 3) {
+            int type = hevc ? (d[b] >> 1) & 0x3f : d[b] & 0x1f;
+            const uint8_t* pl = d + b + (hevc ? 2 : 1);
+            int plSize = end - b - (hevc ? 2 : 1);
+            int key = -1;
+            if (hevc) {
+                if (type == 32) key = (32 << 8) | (pl[0] >> 4);                   // vps_video_parameter_set_id
+                else if (type == 33) key = 33 << 8;                                // sps id follows the PTL; one SPS is usual
+                else if (type == 34) key = (34 << 8) | readUe(pl, plSize, 0);     // pps_pic_parameter_set_id
+            } else {
+                if (type == 7) key = 7 << 8;
+                else if (type == 8) key = (8 << 8) | readUe(pl, plSize, 0);
+            }
+            // If a packet repeats a parameter set, the last one is what the following slices use.
+            if (key >= 0) packetSets[key] = std::vector<uint8_t>(d + b, d + end);
+        }
+        s = e;
+    }
+    for (auto& [key, bytes] : packetSets) {
+        auto it = videoParamSets_.find(key);
+        if (it != videoParamSets_.end() && it->second != bytes) {
+            int type = key >> 8;
+            const char* name = hevc ? (type == 32 ? "VPS" : type == 33 ? "SPS" : "PPS") : (type == 7 ? "SPS" : "PPS");
+            if (!change.empty()) change += ", ";
+            change += std::string(name) + " " + std::to_string(key & 0xff);
+        }
+        videoParamSets_[key] = std::move(bytes);
+    }
+    return change;
+}
+
+// Length-prefixed HEVC -> Annex-B, in place. Parameter sets are added only to an IRAP packet that
+// carries none, and then the latest ones seen (from the container, updated by in-band sets), placed
+// right before the first IRAP NAL as hevc_mp4toannexb does. Called with videoMutex_ held.
+int AudioSession::convertHevcLocked(AVPacket* pkt) {
+    const uint8_t* p = pkt->data;
+    int left = pkt->size;
+    bool hasSets = false;
+    hevcOut_.clear();
+    hevcOut_.reserve(pkt->size + 64);
+    // First pass: validate and look for in-band parameter sets.
+    for (const uint8_t* q = p; left > 0;) {
+        if (left < hevcLengthSize_) return AVERROR_INVALIDDATA;
+        uint32_t n = 0;
+        for (int i = 0; i < hevcLengthSize_; i++) n = (n << 8) | *q++;
+        left -= hevcLengthSize_;
+        if (n < 2 || n > static_cast<uint32_t>(left)) return AVERROR_INVALIDDATA;
+        int t = (q[0] >> 1) & 0x3f;
+        if (t >= 32 && t <= 34) hasSets = true;
+        q += n;
+        left -= static_cast<int>(n);
+    }
+    static const uint8_t kStart[4] = {0, 0, 0, 1};
+    auto append = [&](const uint8_t* d, size_t n) {
+        hevcOut_.insert(hevcOut_.end(), kStart, kStart + 4);
+        hevcOut_.insert(hevcOut_.end(), d, d + n);
+    };
+    bool inserted = hasSets;
+    left = pkt->size;
+    while (left > 0) {
+        uint32_t n = 0;
+        for (int i = 0; i < hevcLengthSize_; i++) n = (n << 8) | *p++;
+        left -= hevcLengthSize_;
+        int t = (p[0] >> 1) & 0x3f;
+        if (!inserted && t >= 16 && t <= 23) {  // IRAP (BLA, IDR, CRA, reserved IRAP)
+            for (auto& [key, bytes] : videoParamSets_) append(bytes.data(), bytes.size());  // VPS, SPS, PPS order
+            inserted = true;
+        }
+        append(p, n);
+        p += n;
+        left -= static_cast<int>(n);
+    }
+    AVPacket* out = av_packet_alloc();
+    if (!out) return AVERROR(ENOMEM);
+    int r = av_new_packet(out, static_cast<int>(hevcOut_.size()));
+    if (r >= 0) r = av_packet_copy_props(out, pkt);
+    if (r < 0) {
+        av_packet_free(&out);
+        return r;
+    }
+    memcpy(out->data, hevcOut_.data(), hevcOut_.size());
+    av_packet_unref(pkt);
+    av_packet_move_ref(pkt, out);
+    av_packet_free(&out);
+    return 0;
+}
+
 // Pulls the next converted packet into videoPkt_. Called with videoMutex_ held.
 int AudioSession::fetchVideoLocked(int timeoutMs) {
     while (true) {
@@ -325,6 +445,16 @@ int AudioSession::fetchVideoLocked(int timeoutMs) {
         }
         int vi = reader_->videoIndex();
         int r = reader_->take(vi, videoPkt_, timeoutMs);
+        if (hevcLengthSize_ > 0 && r == 0) {
+            int cr = convertHevcLocked(videoPkt_);
+            if (cr < 0) {
+                av_packet_unref(videoPkt_);
+                setError("video packet is not valid HEVC (length-prefixed NAL units): " + av_err_str(cr));
+                return kReadError;
+            }
+            return 0;
+        }
+        if (hevcLengthSize_ > 0 && r == AVERROR_EOF) return kReadEof;
         if (r == AVERROR_EOF) {
             av_bsf_send_packet(videoBsf_, nullptr);  // flush
             videoBsfDrained_ = false;
@@ -354,7 +484,8 @@ int AudioSession::readVideoPacket(uint8_t* dst, int capacity, int timeoutMs) {
         setError("no video stream selected");
         return kReadError;
     }
-    // After a seek the converter must not hold packets from before it.
+    // After a seek the converter must not hold packets from before it. The decoder is flushed by
+    // a seek too, so parameter sets after it are a fresh start, not a change.
     int64_t serial = seeks_.load();
     if (serial != videoSerialSeen_) {
         if (videoSerialSeen_ >= 0) {
@@ -363,6 +494,9 @@ int AudioSession::readVideoPacket(uint8_t* dst, int capacity, int timeoutMs) {
             videoBsfDrained_ = true;
         }
         videoSerialSeen_ = serial;
+        videoParamSets_.clear();
+        const AVCodecParameters* out = videoBsf_->par_out;
+        trackParameterSets(out->extradata, out->extradata_size, out->codec_id == AV_CODEC_ID_HEVC);
     }
     // A packet that didn't fit last time is still held; offer it again.
     if (!videoPkt_->data) {
@@ -379,7 +513,9 @@ int AudioSession::readVideoPacket(uint8_t* dst, int capacity, int timeoutMs) {
     auto us = [&](int64_t ts) { return ts == AV_NOPTS_VALUE ? int64_t(-1) : av_rescale_q(ts, tb, AV_TIME_BASE_Q); };
     memcpy(dst, videoPkt_->data, videoPkt_->size);
     int n = videoPkt_->size;
+    std::string change = trackParameterSets(videoPkt_->data, videoPkt_->size, st->codecpar->codec_id == AV_CODEC_ID_HEVC);
     lastVideo_ = VideoPacketInfo{us(videoPkt_->pts), us(videoPkt_->dts), (videoPkt_->flags & AV_PKT_FLAG_KEY) != 0};
+    if (!change.empty()) LOGW("video parameter sets change at %.3f s: %s", lastVideo_.ptsUs / 1e6, change.c_str());
     av_packet_unref(videoPkt_);
     videoPacketsOut_++;
     videoBytesOut_ += n;

@@ -2,7 +2,9 @@
 #include <atomic>
 #include <deque>
 #include <memory>
+#include <map>
 #include <mutex>
+#include <vector>
 #include <string>
 
 #include "audio_packetizers.h"
@@ -62,9 +64,22 @@ private:
     std::unique_ptr<PacketReader> reader_;
     AVPacket* videoPkt_ = nullptr;
     AVBSFContext* videoBsf_ = nullptr;  // h264/hevc_mp4toannexb: length-prefixed (MKV/MP4) -> Annex-B
+    // HEVC packets are converted here, not by hevc_mp4toannexb (which still provides the csd).
+    // FFmpeg 7.1's filter inserts the container's parameter sets right before every IRAP picture,
+    // i.e. after any newer in-band ones, so a file that changes its PPS mid-stream (Avengers:
+    // Endgame at 1:57.8 changes the tile layout) has every later keyframe decoded with the stale
+    // PPS: black or green picture. 0 = not converting (H.264, or HEVC already in Annex-B).
+    int hevcLengthSize_ = 0;
+    std::vector<uint8_t> hevcOut_;
+    int convertHevcLocked(AVPacket* pkt);
     bool videoBsfDrained_ = true;       // the BSF has no more output for the last input
     int64_t videoSerialSeen_ = -1;
     int fetchVideoLocked(int timeoutMs);
+    // Last seen parameter sets by (NAL type << 8 | id), NAL bytes without start code. For HEVC,
+    // these are inserted before a keyframe that carries none of its own (as the filter would).
+    std::map<int, std::vector<uint8_t>> videoParamSets_;
+    // Returns a description of any parameter set in [data] that changes an existing one.
+    std::string trackParameterSets(const uint8_t* data, int size, bool hevc);
     mutable std::mutex videoMutex_;
     VideoPacketInfo lastVideo_;
     std::atomic<int64_t> videoPacketsOut_{0};

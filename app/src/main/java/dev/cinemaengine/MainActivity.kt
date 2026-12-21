@@ -57,7 +57,7 @@ class MainActivity : ComponentActivity() {
      * or write the selected mode's output to /sdcard/Download/CinemaEngine/dumps/ instead of playing it:
      *   ... --es mode B --ez dump true
      * or play the film full screen (video + the default or given audio track, Mode D):
-     *   ... --ez play true
+     *   ... --ez play true [--ei startsec 110]
      */
     private fun handleLaunchIntent(intent: Intent?) {
         val url = intent?.getStringExtra("url")
@@ -66,7 +66,8 @@ class MainActivity : ComponentActivity() {
         val autostart = intent?.getBooleanExtra("autostart", false) ?: false
         val dump = intent?.getBooleanExtra("dump", false) ?: false
         val play = intent?.getBooleanExtra("play", false) ?: false
-        vm.setAutoStart(if (mode != null || stream != null || autostart || dump || play) AppViewModel.AutoStart(stream, mode, autostart, dump, play) else null)
+        val startUs = (intent?.getIntExtra("startsec", 0) ?: 0) * 1_000_000L
+        vm.setAutoStart(if (mode != null || stream != null || autostart || dump || play) AppViewModel.AutoStart(stream, mode, autostart, dump, play, startUs) else null)
         if (!url.isNullOrBlank()) {
             DiagnosticsLog.i("app", "Opening URL from launch intent")
             vm.openUrl(url)

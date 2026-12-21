@@ -135,6 +135,16 @@ class VideoEngine(
                 update { it.copy(ended = true) }
                 return
             }
+            val now = System.nanoTime()
+            queuedAt.remove(info.presentationTimeUs)?.let { t ->
+                val ms = (now - t) / 1_000_000
+                diag.maxLatencyMs = maxOf(diag.maxLatencyMs, ms)
+                diag.latencySumMs += ms; diag.latencyCount++
+            }
+            if (lastOutPts != Long.MIN_VALUE && info.presentationTimeUs <= lastOutPts) diag.nonMonotonic++
+            lastOutPts = info.presentationTimeUs
+            diag.outFrames++
+            diag.lastOutPtsUs = info.presentationTimeUs
             outputs.put(Output(index, info.presentationTimeUs))
         }
 
@@ -202,10 +212,13 @@ class VideoEngine(
         inputEos = false
         feeder = Thread({ feedLoop() }, "CinemaEngine-video-feed").also { it.start() }
         renderer = Thread({ renderLoop() }, "CinemaEngine-video-render").also { it.start() }
+        diagThread = Thread({ diagLoop() }, "CinemaEngine-video-diag").also { it.start() }
     }
 
     private fun stopThreads() {
         running = false
+        diagThread?.interrupt()
+        diagThread = null
         feeder?.join(2000); renderer?.join(2000)
         feeder = null; renderer = null
     }
@@ -217,6 +230,8 @@ class VideoEngine(
         runCatching { c.flush() }
         inputs.clear()
         outputs.clear()
+        queuedAt.clear()
+        lastOutPts = Long.MIN_VALUE
         update { it.copy(ended = false, waitingForDataMs = 0) }
         // In asynchronous mode the codec must be restarted after flush() to get input buffers again.
         runCatching { c.start() }
@@ -278,12 +293,64 @@ class VideoEngine(
                 packet.position(0); packet.limit(n)
                 buf.clear(); buf.put(packet)
                 val flags = if (info[2] == 1L) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
+                queuedAt[pts] = System.nanoTime()
                 c.queueInputBuffer(idx, 0, n, pts, flags)
+                diag.inPackets++; diag.inBytes += n
+                if (info[2] == 1L) diag.inKeyframes++
+                diag.lastInPtsUs = pts
             } catch (e: IllegalStateException) {
                 if (running) fail(FailureCategory.VIDEO_DECODER, "queueInputBuffer failed: ${e.message}")
                 return
             }
             update { it.copy(packetsIn = it.packetsIn + 1, bytesIn = it.bytesIn + n) }
+        }
+    }
+
+    /** Per-second decoder counters (written by the feeder, codec callback and renderer threads). */
+    private class Diag {
+        @Volatile var inPackets = 0L; @Volatile var inBytes = 0L; @Volatile var inKeyframes = 0L
+        @Volatile var outFrames = 0L; @Volatile var rendered = 0L; @Volatile var dropped = 0L
+        @Volatile var maxLatencyMs = 0L; @Volatile var latencySumMs = 0L; @Volatile var latencyCount = 0L
+        @Volatile var nonMonotonic = 0L; @Volatile var lastInPtsUs = -1L; @Volatile var lastOutPtsUs = -1L
+    }
+    @Volatile private var diag = Diag()
+    private val queuedAt = java.util.concurrent.ConcurrentHashMap<Long, Long>()
+    @Volatile private var lastOutPts = Long.MIN_VALUE
+    private var diagThread: Thread? = null
+
+    /**
+     * Logs one line per second (DEBUG, in the session log) describing what went into and came out of
+     * the decoder, and a WARN when output stops advancing or decoding falls behind.
+     */
+    private fun diagLoop() {
+        var stalledSeconds = 0
+        while (running) {
+            try { Thread.sleep(1000) } catch (e: InterruptedException) { return }
+            val d = diag
+            diag = Diag().also { it.lastInPtsUs = d.lastInPtsUs; it.lastOutPtsUs = d.lastOutPtsUs }
+            val clock = clockUs()
+            if (clock < 0) continue  // paused or (re)starting
+            val avgLatency = if (d.latencyCount > 0) d.latencySumMs / d.latencyCount else -1
+            val fields = mapOf(
+                "clockUs" to clock, "inPackets" to d.inPackets, "inMbps" to "%.1f".format(d.inBytes * 8 / 1e6),
+                "inKeyframes" to d.inKeyframes, "outFrames" to d.outFrames, "rendered" to d.rendered, "dropped" to d.dropped,
+                "avgDecodeMs" to avgLatency, "maxDecodeMs" to d.maxLatencyMs, "outOfOrder" to d.nonMonotonic,
+                "lastInPtsUs" to d.lastInPtsUs, "lastOutPtsUs" to d.lastOutPtsUs,
+                "freeInputs" to inputs.size, "pendingOutputs" to outputs.size, "inFlight" to queuedAt.size,
+            )
+            DiagnosticsLog.d("video", "Video second", fields)
+            stalledSeconds = if (d.outFrames == 0L) stalledSeconds + 1 else 0
+            if (stalledSeconds == 2 || d.maxLatencyMs > 1500 || d.nonMonotonic > 0) {
+                DiagnosticsLog.w(
+                    "video",
+                    when {
+                        stalledSeconds == 2 -> "Decoder produced no frames for 2 s"
+                        d.nonMonotonic > 0 -> "Decoder output went backwards in time"
+                        else -> "Decoding is slow (${d.maxLatencyMs} ms for one frame)"
+                    },
+                    fields,
+                )
+            }
         }
     }
 
@@ -312,17 +379,19 @@ class VideoEngine(
                         diff < -LATE_US -> {
                             c.releaseOutputBuffer(o.index, false)
                             update { it.copy(framesDropped = it.framesDropped + 1, lastPtsUs = o.ptsUs) }
+                            diag.dropped++
                             released = true
                         }
                         diff > EARLY_US -> Thread.sleep(((diff - EARLY_US) / 1000).coerceIn(1, 10))
                         else -> {
                             c.releaseOutputBuffer(o.index, System.nanoTime() + diff * 1000)
                             update { it.copy(framesRendered = it.framesRendered + 1, avOffsetMs = diff / 1000, lastPtsUs = o.ptsUs) }
+                            diag.rendered++
                             released = true
                         }
                     }
                 } catch (e: IllegalStateException) {
-                    return  // flushed or released while waiting
+                    break  // flushed while waiting; keep rendering the frames that follow
                 }
             }
             if (!released) runCatching { c.releaseOutputBuffer(o.index, false) }

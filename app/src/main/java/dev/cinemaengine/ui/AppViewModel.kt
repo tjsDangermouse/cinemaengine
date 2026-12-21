@@ -134,7 +134,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val videoCapabilities: StateFlow<VideoCapabilityProbe.Report?> = _videoCapabilities
 
     /** Optional automation from the launch intent: select stream, mode, and start once opened. */
-    data class AutoStart(val streamIndex: Int?, val mode: OutputMode?, val start: Boolean, val dump: Boolean = false, val play: Boolean = false)
+    data class AutoStart(val streamIndex: Int?, val mode: OutputMode?, val start: Boolean, val dump: Boolean = false, val play: Boolean = false, val startUs: Long = 0)
     private var pendingAuto: AutoStart? = null
     fun setAutoStart(a: AutoStart?) {
         pendingAuto = a
@@ -431,7 +431,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val stream = s.info.audio.firstOrNull { it.index == a.streamIndex } ?: s.info.audio.firstOrNull { it.isDefault } ?: s.info.audio.firstOrNull() ?: return
         DiagnosticsLog.i("app", "Auto-select from launch intent", mapOf("stream" to stream.index, "mode" to a.mode?.name, "start" to a.start, "play" to a.play))
         if (a.play) {
-            playFilm(stream.takeIf { a.streamIndex != null })
+            playFilm(stream.takeIf { a.streamIndex != null }, startUs = a.startUs)
             return
         }
         selectTrack(stream)
@@ -640,7 +640,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     // ------------------------------------------------------------------ player (Phase 2 step 3)
 
     /** Plays the film full screen: the given (or default) audio track in Mode D, and the main video stream. */
-    fun playFilm(audio: AudioStreamInfo? = null, audioMode: OutputMode = OutputMode.D_AUTO) {
+    /** Where the next Player start begins (tests: --ei startsec N), 0 = the beginning. */
+    @Volatile private var playerStartUs = 0L
+
+    fun playFilm(audio: AudioStreamInfo? = null, audioMode: OutputMode = OutputMode.D_AUTO, startUs: Long = 0) {
+        playerStartUs = startUs
         val s = _session.value ?: return
         val a = audio ?: s.info.audio.firstOrNull { it.isDefault } ?: s.info.audio.firstOrNull() ?: return
         stop()
@@ -819,6 +823,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (!e.prepare(audioPlan, stream.index)) {
             ve?.release()
             return error("Audio: ${e.status.value.failure ?: "output could not be started"}")
+        }
+        if (playerStartUs > 0) {
+            // Before anything plays: the reader repositions and the video converter starts afresh.
+            val ok = NativeBridge.seek(s.handle, playerStartUs)
+            DiagnosticsLog.i("player", "Starting at ${playerStartUs / 1_000_000} s", mapOf("ok" to ok))
+            playerStartUs = 0
         }
         e.start()
         ve?.start()

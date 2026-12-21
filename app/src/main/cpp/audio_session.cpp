@@ -2,6 +2,7 @@
 
 #include <cstring>
 
+#include "dovi_rpu.h"
 #include "json_writer.h"
 #include "native_log.h"
 
@@ -175,6 +176,14 @@ std::string AudioSession::statsJson() const {
     j.kv("videoBytesOut", videoBytesOut_.load());
     j.kv("dvNalsDropped", dvNalsDropped_.load());
     j.kv("dvBytesDropped", dvBytesDropped_.load());
+    {
+        std::lock_guard<std::mutex> vlock(videoMutex_);
+        if (videoDvMode_ == DvMode::P7Auto) {
+            j.kv("dvP7EnhancementLayer", videoDvElType_.empty() ? "not seen yet" : videoDvElType_);
+            j.kv("dvP7Stripping", videoDvStripping_);
+            j.kv("dvRpusChecked", videoDvRpusChecked_);
+        }
+    }
     j.kvRaw("reader", reader_->statsJson());
     // Packetizer-specific counters are read without the session mutex; they are
     // only written on the playback thread and read approximately for display.
@@ -246,7 +255,10 @@ std::string AudioSession::selectVideo(int streamIndex) {
     }
     videoBsfDrained_ = true;
     hevcLengthSize_ = 0;
-    videoBaseLayerOnly_ = false;
+    videoDvMode_ = DvMode::Pass;
+    videoDvStripping_ = false;
+    videoDvElType_.clear();
+    videoDvRpusChecked_ = 0;
     // hvcC (version 1, at least 23 bytes): lengthSizeMinusOne is in byte 21. Annex-B extradata
     // means the packets are Annex-B already and pass through the filter unchanged.
     if (par->codec_id == AV_CODEC_ID_HEVC && par->extradata_size >= 23 && par->extradata[0] == 1) {
@@ -395,6 +407,20 @@ int AudioSession::convertHevcLocked(AVPacket* pkt) {
         if (n < 2 || n > static_cast<uint32_t>(left)) return AVERROR_INVALIDDATA;
         int t = (q[0] >> 1) & 0x3f;
         if (t >= 32 && t <= 34) hasSets = true;
+        if (t == 62 && videoDvMode_ == DvMode::P7Auto && !videoDvStripping_) {
+            dovi::RpuInfo info = dovi::classifyRpu(q, static_cast<int>(n));
+            videoDvRpusChecked_++;
+            std::string type = dovi::elTypeName(info.el);
+            if (info.el == dovi::ElType::Fel || info.el == dovi::ElType::Unknown) {
+                videoDvStripping_ = true;
+                videoDvElType_ = info.error.empty() ? type : type + " (" + info.error + ")";
+                LOGW("video: Dolby Vision P7 %s at pts %lld: RPU and EL dropped, HDR10 base layer from here on",
+                     videoDvElType_.c_str(), static_cast<long long>(pkt->pts));
+            } else if (videoDvElType_ != type) {
+                videoDvElType_ = type;
+                LOGI("video: Dolby Vision P7 %s: RPU and EL passed to the decoder", type.c_str());
+            }
+        }
         q += n;
         left -= static_cast<int>(n);
     }
@@ -410,7 +436,8 @@ int AudioSession::convertHevcLocked(AVPacket* pkt) {
         for (int i = 0; i < hevcLengthSize_; i++) n = (n << 8) | *p++;
         left -= hevcLengthSize_;
         int t = (p[0] >> 1) & 0x3f;
-        if (videoBaseLayerOnly_ && (t == 62 || t == 63)) {  // Dolby Vision RPU / enhancement layer
+        bool strip = videoDvMode_ == DvMode::Strip || (videoDvMode_ == DvMode::P7Auto && videoDvStripping_);
+        if (strip && (t == 62 || t == 63)) {  // Dolby Vision RPU / enhancement layer
             dvNalsDropped_++;
             dvBytesDropped_ += n;
             p += n;
@@ -440,14 +467,22 @@ int AudioSession::convertHevcLocked(AVPacket* pkt) {
     return 0;
 }
 
-bool AudioSession::setVideoBaseLayerOnly(bool on) {
+bool AudioSession::setVideoDolbyVisionMode(int mode) {
     std::lock_guard<std::mutex> vlock(videoMutex_);
-    if (on && hevcLengthSize_ == 0) {
-        setError("cannot separate the Dolby Vision base layer: HEVC stream is not length-prefixed");
+    if (mode < 0 || mode > 2) {
+        setError("unknown Dolby Vision mode " + std::to_string(mode));
         return false;
     }
-    videoBaseLayerOnly_ = on;
-    LOGI("video: Dolby Vision RPU/EL units %s", on ? "dropped (base layer only)" : "passed through");
+    auto m = static_cast<DvMode>(mode);
+    if (m != DvMode::Pass && hevcLengthSize_ == 0) {
+        setError("cannot separate the Dolby Vision layers: HEVC stream is not length-prefixed");
+        return false;
+    }
+    videoDvMode_ = m;
+    videoDvStripping_ = false;
+    videoDvElType_.clear();
+    LOGI("video: Dolby Vision units: %s", m == DvMode::Pass ? "passed through" : m == DvMode::Strip ? "dropped (base layer only)"
+                                                                            : "checked per RPU (minimal EL kept, full EL dropped)");
     return true;
 }
 

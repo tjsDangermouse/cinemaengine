@@ -21,6 +21,7 @@ add_library(cinemaengine SHARED
     audio_session.cpp
     packet_reader.cpp
     json_writer.cpp
+    dovi_rpu.cpp
 )
 
 target_include_directories(cinemaengine PRIVATE ${FFMPEG_PREFIX}/include)

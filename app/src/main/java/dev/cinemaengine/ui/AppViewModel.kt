@@ -809,7 +809,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 is VideoPlanner.Result.Ok -> p.plan
                 is VideoPlanner.Result.Error -> return error("Video: ${p.message}")
             }
-            if (plan.baseLayerOnly && !NativeBridge.setVideoBaseLayerOnly(s.handle, true)) {
+            if (plan.dvMode != null && !NativeBridge.setVideoDolbyVisionMode(s.handle, plan.dvMode)) {
                 return error("Video: ${NativeBridge.lastError(s.handle)}")
             }
             _playerVideo.value = config to plan
@@ -844,7 +844,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val v = videoEngine ?: break
                 val vs = v.stats.value
                 val es = engine?.status?.value ?: break
-                val reader = runCatching { JSONObject(NativeBridge.stats(s.handle)).optJSONObject("reader") }.getOrNull()
+                val native = runCatching { JSONObject(NativeBridge.stats(s.handle)) }.getOrNull()
+                val reader = native?.optJSONObject("reader")
                 DiagnosticsLog.i(
                     "player", "Playback health",
                     mapOf(
@@ -854,6 +855,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         "audioQueuedSec" to reader?.optDouble("audioQueuedSec"), "videoQueuedSec" to reader?.optDouble("videoQueuedSec"),
                         "queuedMB" to ((reader?.optLong("audioQueuedBytes") ?: 0) + (reader?.optLong("videoQueuedBytes") ?: 0)) / 1_048_576,
                         "longestReadMs" to reader?.optLong("longestReadMs"),
+                        "dvP7EnhancementLayer" to native?.optString("dvP7EnhancementLayer")?.takeIf { it.isNotEmpty() },
                     ),
                 )
             }

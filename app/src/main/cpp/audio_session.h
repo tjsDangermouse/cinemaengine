@@ -49,9 +49,13 @@ public:
     // the bitstream conversion MediaCodec needs. Returns JSON {ok, error?, mime, csd, hdr, dv...}.
     std::string selectVideo(int streamIndex);
     int readVideoPacket(uint8_t* dst, int capacity, int timeoutMs);
-    // Base layer only: drop Dolby Vision RPU (NAL 62) and enhancement-layer (NAL 63) units, for a
-    // plain HEVC decoder. False if the stream can't be filtered (HEVC not length-prefixed).
-    bool setVideoBaseLayerOnly(bool on);
+    // What to do with Dolby Vision RPU (NAL 62) and enhancement-layer (NAL 63) units for a plain
+    // HEVC decoder. Pass: leave them. Strip: drop both (base layer only). P7Auto: leave them while
+    // the RPUs say the EL is minimal (the Fire TV's HEVC decoder then renders Dolby Vision itself),
+    // and drop both from the first RPU that says full EL or can't be read (that decoder turns a FEL
+    // stream black). False if the stream can't be filtered (HEVC not length-prefixed).
+    enum class DvMode { Pass = 0, Strip = 1, P7Auto = 2 };
+    bool setVideoDolbyVisionMode(int mode);
     VideoPacketInfo lastVideoPacket() const;
     int64_t lastPtsUs() const { return lastPtsUs_.load(); }
     bool lastChunkIsPause() const { return lastIsPause_.load(); }
@@ -74,7 +78,10 @@ private:
     // PPS: black or green picture. 0 = not converting (H.264, or HEVC already in Annex-B).
     int hevcLengthSize_ = 0;
     std::vector<uint8_t> hevcOut_;
-    bool videoBaseLayerOnly_ = false;
+    DvMode videoDvMode_ = DvMode::Pass;
+    bool videoDvStripping_ = false;     // P7Auto: a FEL (or unreadable) RPU was seen
+    std::string videoDvElType_;         // P7Auto: what the RPUs say, for stats and the log
+    int64_t videoDvRpusChecked_ = 0;
     std::atomic<int64_t> dvNalsDropped_{0};
     std::atomic<int64_t> dvBytesDropped_{0};
     int convertHevcLocked(AVPacket* pkt);

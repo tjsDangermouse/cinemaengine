@@ -119,8 +119,8 @@ JNIEXPORT jstring JNICALL FN(selectVideo)(JNIEnv* env, jobject, jlong h, jint st
     return toJ(env, fromHandle(h)->selectVideo(streamIndex));
 }
 
-JNIEXPORT jboolean JNICALL FN(setVideoBaseLayerOnly)(JNIEnv*, jobject, jlong h, jboolean on) {
-    return fromHandle(h)->setVideoBaseLayerOnly(on) ? JNI_TRUE : JNI_FALSE;
+JNIEXPORT jboolean JNICALL FN(setVideoDolbyVisionMode)(JNIEnv*, jobject, jlong h, jint mode) {
+    return fromHandle(h)->setVideoDolbyVisionMode(mode) ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT jint JNICALL FN(readVideoPacket)(JNIEnv* env, jobject, jlong h, jobject buffer, jint timeoutMs) {

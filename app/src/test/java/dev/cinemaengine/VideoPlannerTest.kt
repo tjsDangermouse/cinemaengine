@@ -50,14 +50,17 @@ class VideoPlannerTest {
         assertEquals("OMX.MTK.VIDEO.DECODER.HEVC", p.decoderName)
         assertEquals("video/hevc", p.mime)
         assertNull(p.dvProfileConstant)
-        assertTrue(p.outputLabel.startsWith("HDR10"))
+        assertTrue(p.outputLabel.contains("HDR10 (full EL)"))
         assertTrue(p.notes.single().contains("P7"))
     }
 
-    @Test fun baseLayerPlaybackDropsDolbyVisionUnitsButDolbyVisionPlaybackKeepsThem() {
-        assertTrue(ok(VideoPlanner.plan(cfg(dv = 7, compat = 6), fireTv)).baseLayerOnly)
-        assertTrue(!ok(VideoPlanner.plan(cfg(dv = 8), fireTv)).baseLayerOnly)
-        assertTrue(!ok(VideoPlanner.plan(cfg(), fireTv)).baseLayerOnly)
+    @Test fun profile7OnTheHevcDecoderIsCheckedPerRpuWhileDolbyVisionDecodersGetEverything() {
+        assertEquals(VideoPlanner.DV_P7_AUTO, ok(VideoPlanner.plan(cfg(dv = 7, compat = 6), fireTv)).dvMode)
+        assertNull(ok(VideoPlanner.plan(cfg(dv = 8), fireTv)).dvMode)
+        assertNull(ok(VideoPlanner.plan(cfg(), fireTv)).dvMode)
+        // Profile 8 without a Dolby Vision decoder: base layer only.
+        val noDv = fireTv.filter { it.mime != "video/dolby-vision" }
+        assertEquals(VideoPlanner.DV_STRIP, ok(VideoPlanner.plan(cfg(dv = 8), noDv)).dvMode)
     }
 
     @Test fun untaggedDolbyVisionBaseLayerTakesItsColourFromTheCompatibilityId() {
@@ -66,7 +69,7 @@ class VideoPlannerTest {
         val c = untagged.withBaseLayerColour()
         assertTrue(c.isPq)
         assertEquals(VideoConfig.AVCOL_PRI_BT2020, c.colorPrimaries)
-        assertTrue(ok(VideoPlanner.plan(c, fireTv)).outputLabel.startsWith("HDR"))
+        assertTrue(ok(VideoPlanner.plan(c, fireTv)).outputLabel.contains("or HDR"))
         // HLG base layer; and tags in the container are never overridden.
         assertTrue(cfg(dv = 8, compat = 4, trc = VideoConfig.AVCOL_TRC_UNSPECIFIED).withBaseLayerColour().isHlg)
         assertEquals(1, cfg(dv = 8, compat = 4, trc = 1).withBaseLayerColour().colorTransfer)

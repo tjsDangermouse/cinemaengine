@@ -1,0 +1,29 @@
+#pragma once
+#include <cstdint>
+#include <string>
+
+// Dolby Vision Profile 7 comes with a minimal enhancement layer (MEL: the EL carries no picture
+// detail, the RPU's NLQ parameters are the identity) or a full one (FEL: the RPU expects real EL
+// residuals to be added). The Fire TV Stick's HEVC decoder renders a MEL stream's RPU as Dolby
+// Vision by itself, but turns a FEL stream black (Hunger Games: Ballad of Songbirds & Snakes).
+//
+// The RPU syntax followed here is that of the Dolby Vision RPU as implemented by dovi_tool
+// (rpu_data_header, rpu_data_mapping, rpu_data_nlq); the MEL test is dovi_tool's: every
+// component has nlq_offset 0, vdr_in_max 1.0 and a zero linear dead zone.
+namespace dovi {
+
+enum class ElType { Unknown, Mel, Fel, NoResidual };
+
+struct RpuInfo {
+    ElType el = ElType::Unknown;
+    int rpuProfile = -1;  // vdr_rpu_profile (1 for Profile 7/8 RPUs)
+    std::string error;    // why it is Unknown
+};
+
+// [nal] is one complete NAL unit of type 62 (2-byte NAL header included, no start code), as found
+// in the HEVC track of a single-track Profile 7 file.
+RpuInfo classifyRpu(const uint8_t* nal, int size);
+
+const char* elTypeName(ElType t);
+
+}  // namespace dovi

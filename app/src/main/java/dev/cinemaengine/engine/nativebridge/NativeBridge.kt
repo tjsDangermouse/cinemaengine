@@ -50,8 +50,12 @@ object NativeBridge {
 
     /** Selects the video stream to demux alongside audio (-1 = none). Returns JSON {ok, error}. */
     external fun selectVideo(handle: Long, streamIndex: Int): String
-    /** Drops Dolby Vision RPU and enhancement-layer NAL units from the video packets (base layer only). */
-    external fun setVideoBaseLayerOnly(handle: Long, on: Boolean): Boolean
+    /** Dolby Vision RPU/EL handling for a plain HEVC decoder: [DV_PASS], [DV_STRIP] or [DV_P7_AUTO]. */
+    external fun setVideoDolbyVisionMode(handle: Long, mode: Int): Boolean
+    const val DV_PASS = 0
+    const val DV_STRIP = 1
+    /** Keep RPU and EL while the RPUs say minimal EL; drop both from the first full-EL (or unreadable) RPU. */
+    const val DV_P7_AUTO = 2
     /** Copies the next video packet into [dst]; returns its size or a READ_* code. Waits up to [timeoutMs]. */
     external fun readVideoPacket(handle: Long, dst: ByteBuffer, timeoutMs: Int): Int
     /** Fills [out] with ptsUs, dtsUs and keyframe (1/0) of the last packet from [readVideoPacket]. */

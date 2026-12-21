@@ -115,11 +115,13 @@ data class VideoPlan(
     val outputLabel: String,
     val notes: List<String>,
     /**
-     * Dolby Vision played on a plain HEVC decoder: the stream's RPU and enhancement-layer NAL units
-     * must be removed first. Left in, the MTK HEVC decoder passes the RPU to the Dolby Vision display
-     * path: the TV switches to Dolby Vision and shows black, UI included (Hunger Games P7 FEL).
+     * Dolby Vision played on a plain HEVC decoder: what to do with the stream's RPU and EL units
+     * (NativeBridge.DV_*). Profile 7: DV_P7_AUTO. The MTK HEVC decoder renders a minimal-EL stream's
+     * RPU as Dolby Vision by itself (The Batman, Project Hail Mary), but turns a full-EL one black,
+     * UI included (Hunger Games), so the native side drops RPU and EL once it sees a full-EL RPU.
+     * Other profiles on the base layer: DV_STRIP. null = a Dolby Vision decoder gets everything.
      */
-    val baseLayerOnly: Boolean = false,
+    val dvMode: Int? = null,
 )
 
 object VideoPlanner {
@@ -141,6 +143,10 @@ object VideoPlanner {
         c.isHlg -> "HLG"
         else -> "SDR"
     }
+
+    // NativeBridge.DV_* values, repeated so this stays JVM-testable without loading the library.
+    const val DV_STRIP = 1
+    const val DV_P7_AUTO = 2
 
     fun plan(c: VideoConfig, decoders: List<DecoderCandidate>): Result {
         // Only hardware, non-secure decoders: software decoding is never a fallback for video.
@@ -173,12 +179,13 @@ object VideoPlanner {
                 return Result.Error("Dolby Vision profile $dv needs a Dolby Vision decoder for this profile, and the device has none")
             }
             val base = firstFor("video/hevc") ?: return Result.Error("No hardware HEVC decoder")
-            notes += if (dv == 7) {
-                "Dolby Vision P7: no P7 decoder on this device. Playing the HDR10 base layer; P7 to 8.1 conversion comes in Phase 2 step 4."
-            } else {
-                "Dolby Vision P$dv: no decoder for this profile. Playing the base layer without Dolby Vision."
+            if (dv == 7) {
+                notes += "Dolby Vision P7 on the HEVC decoder: a minimal enhancement layer is passed on with its RPU " +
+                    "(the decoder shows it as Dolby Vision); a full one is dropped and the HDR10 base layer plays."
+                return Result.Ok(VideoPlan(base.name, "video/hevc", null, null, "Dolby Vision P7 (minimal EL) or ${hdrLabel(c)} (full EL)", notes, dvMode = DV_P7_AUTO))
             }
-            return Result.Ok(VideoPlan(base.name, "video/hevc", null, null, "${hdrLabel(c)} (Dolby Vision base layer)", notes, baseLayerOnly = true))
+            notes += "Dolby Vision P$dv: no decoder for this profile. Playing the base layer without Dolby Vision."
+            return Result.Ok(VideoPlan(base.name, "video/hevc", null, null, "${hdrLabel(c)} (Dolby Vision base layer)", notes, dvMode = DV_STRIP))
         }
         val d = firstFor(c.mime) ?: return Result.Error("No hardware decoder for ${c.mime}")
         return Result.Ok(VideoPlan(d.name, c.mime, null, null, hdrLabel(c), notes))

@@ -135,6 +135,10 @@ JNIEXPORT void JNICALL FN(lastVideoPacket)(JNIEnv* env, jobject, jlong h, jlongA
 
 JNIEXPORT jlong JNICALL FN(lastChunkPtsUs)(JNIEnv*, jobject, jlong h) { return fromHandle(h)->lastPtsUs(); }
 
+JNIEXPORT jboolean JNICALL FN(lastChunkIsPause)(JNIEnv*, jobject, jlong h) {
+    return fromHandle(h)->lastChunkIsPause() ? JNI_TRUE : JNI_FALSE;
+}
+
 JNIEXPORT jstring JNICALL FN(lastError)(JNIEnv* env, jobject, jlong h) {
     return toJ(env, fromHandle(h)->lastError());
 }

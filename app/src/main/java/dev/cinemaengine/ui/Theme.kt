@@ -140,7 +140,7 @@ fun AppHeader() {
             modifier = Modifier.width(220.dp).padding(bottom = 4.dp),
         )
         Text(
-            "Phase 2 (video), step 3 of 6: video playback with HDR10 and Dolby Vision P5/P8  ·  v${dev.cinemaengine.BuildConfig.VERSION_NAME}",
+            "Phase 2 (video): playback with HDR10 / Dolby Vision P5/P8 and frame-rate matching  ·  v${dev.cinemaengine.BuildConfig.VERSION_NAME}",
             fontSize = 13.sp, color = Palette.Muted,
         )
     }

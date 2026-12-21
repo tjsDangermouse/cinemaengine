@@ -210,6 +210,7 @@ class AudioEngine(private val session: EngineSession) {
         if (running) return
         running = true
         clock?.anchorPtsUs = -1
+        clock?.resetPauses()
         thread = Thread({ playbackLoop(t) }, "CinemaEngine-audio").also { it.start() }
         update { it.copy(state = State.PLAYING, failure = null, playingSinceMs = System.currentTimeMillis()) }
     }
@@ -318,6 +319,15 @@ class AudioEngine(private val session: EngineSession) {
         }
         DiagnosticsLog.i("audio", "Playback started", mapOf("playState" to t.playState))
         var firstUnit = true
+        val plan = _status.value.plan ?: return
+        // Bytes per AudioTrack frame, to count output frames for the clock's pause bookkeeping
+        // (compressed Mode A tracks never carry inserted pauses, so their value doesn't matter).
+        val bytesPerFrame = when {
+            plan.mode == ConcreteMode.RAW -> 1L
+            plan.encoding == AudioFormat.ENCODING_PCM_FLOAT -> plan.channelCount * 4L
+            else -> plan.channelCount * 2L
+        }
+        var framesSinceStart = 0L
         while (running) {
             buffer.clear()
             val n = NativeBridge.readChunk(session.handle, buffer)
@@ -372,7 +382,13 @@ class AudioEngine(private val session: EngineSession) {
                 DiagnosticsLog.w("audio", "Audio waited for network data", mapOf("ms" to System.currentTimeMillis() - starvedSinceMs))
                 starvedSinceMs = 0L
             }
-            if (firstUnit) {
+            val isPause = NativeBridge.lastChunkIsPause(session.handle)
+            if (isPause) {
+                val frames = n.toLong() / bytesPerFrame
+                clock?.addPause(framesSinceStart, frames)
+                DiagnosticsLog.i("audio", "Inserted IEC 61937 pause", mapOf("ms" to frames * 1000 / plan.sampleRate, "atFrame" to framesSinceStart))
+            } else if (firstUnit) {
+                // Anchor on the first real unit; any pause written before it is subtracted by the clock.
                 clock?.anchorPtsUs = NativeBridge.lastChunkPtsUs(session.handle).coerceAtLeast(0)
                 firstUnit = false
             }
@@ -402,6 +418,7 @@ class AudioEngine(private val session: EngineSession) {
                 zeroStreak = 0
                 remaining -= w
                 bytesWritten.addAndGet(w.toLong())
+                framesSinceStart += w / bytesPerFrame
             }
             unitsWritten.incrementAndGet()
         }

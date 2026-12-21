@@ -49,6 +49,7 @@ public:
     int readVideoPacket(uint8_t* dst, int capacity, int timeoutMs);
     VideoPacketInfo lastVideoPacket() const;
     int64_t lastPtsUs() const { return lastPtsUs_.load(); }
+    bool lastChunkIsPause() const { return lastIsPause_.load(); }
     bool seekUs(int64_t posUs);
     std::string lastError() const;
     std::string statsJson() const;
@@ -78,6 +79,7 @@ private:
     std::string lastError_;
 
     std::atomic<int64_t> lastPtsUs_{-1};
+    std::atomic<bool> lastIsPause_{false};
     std::atomic<int64_t> packetsIn_{0};
     std::atomic<int64_t> bytesIn_{0};
     std::atomic<int64_t> unitsOut_{0};

@@ -21,8 +21,8 @@ android {
         // Fire OS 8 is Android 11 (API 30). Nothing older is supported.
         minSdk = 30
         targetSdk = 30
-        versionCode = 3
-        versionName = "0.3.0-phase2-step3"
+        versionCode = 4
+        versionName = "0.4.0-phase2"
 
         ndk {
             abiFilters += targetAbis

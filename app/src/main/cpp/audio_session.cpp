@@ -134,6 +134,7 @@ int AudioSession::readChunk(uint8_t* dst, int capacity) {
     memcpy(dst, u.data.data(), u.data.size());
     int n = static_cast<int>(u.data.size());
     if (u.ptsUs >= 0) lastPtsUs_ = u.ptsUs;
+    lastIsPause_ = u.isPause;
     queue_.pop_front();
     unitsOut_++;
     bytesOut_ += n;
@@ -182,6 +183,7 @@ std::string AudioSession::statsJson() const {
         if (st_is_truehd(demux_.get(), cfg_.streamIndex)) {
             j.kv("truehdUnitsDroppedBeforeSync", iec->truehdUnitsDroppedBeforeSync());
             j.kv("truehdRestarts", iec->truehdRestarts());
+            j.kv("truehdParameterChanges", iec->truehdParameterChanges());
         }
     } else if (auto* pcm = dynamic_cast<PcmPacketizer*>(packetizer_.get())) {
         j.kv("pcmDecodeErrors", pcm->decodeErrors());

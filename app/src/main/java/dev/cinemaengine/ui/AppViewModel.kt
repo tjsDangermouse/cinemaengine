@@ -1,12 +1,15 @@
 package dev.cinemaengine.ui
 
 import android.app.Application
+import android.hardware.display.DisplayManager
+import android.view.Display
 import android.view.Surface
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import dev.cinemaengine.engine.audio.AudioCapabilityProbe
 import dev.cinemaengine.engine.audio.AudioEncodings
 import dev.cinemaengine.engine.audio.AudioEngine
+import dev.cinemaengine.engine.audio.ConcreteMode
 import dev.cinemaengine.engine.audio.OutputMode
 import dev.cinemaengine.engine.audio.OutputOptions
 import dev.cinemaengine.engine.audio.OutputPlanner
@@ -18,6 +21,8 @@ import dev.cinemaengine.engine.demux.FfmpegDemuxEngine
 import dev.cinemaengine.engine.audio.Verdict
 import dev.cinemaengine.engine.diagnostics.DiagnosticsLog
 import dev.cinemaengine.engine.video.VideoCapabilityProbe
+import dev.cinemaengine.engine.video.DisplayModeInfo
+import dev.cinemaengine.engine.video.DisplayModeMatcher
 import dev.cinemaengine.engine.video.VideoConfig
 import dev.cinemaengine.engine.video.VideoEngine
 import dev.cinemaengine.engine.video.VideoPacketDrain
@@ -74,6 +79,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     companion object {
         const val OPEN_TIMEOUT_MS = 30_000
+        const val DISPLAY_SWITCH_TIMEOUT_MS = 8_000L
+        const val DISPLAY_AUDIO_RELOCK_MS = 1_500L
+        const val AUDIO_PASSTHROUGH_TIMEOUT_MS = 10_000L
     }
 
     val store = ValidationStore(app)
@@ -246,7 +254,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         val prev = backStack.removeLastOrNull() ?: return false
         if (_screen.value == Screen.Dashboard) stop()
-        if (_screen.value == Screen.Player) stopPlayer()
+        if (_screen.value == Screen.Player) {
+            stopPlayer()
+            restoreDisplayMode()
+        }
         _screen.value = prev
         return true
     }
@@ -431,6 +442,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun closeSession() {
         stopPlayer()
+        restoreDisplayMode()
         videoDrain?.stop()
         videoDrain = null
         _videoDrainStats.value = null
@@ -643,28 +655,143 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         _receiver.value = null
         _playerError.value = null
         _playerVideo.value = null
-        navigate(Screen.Player)  // playback starts when the Player screen's surface exists
+        displayReady = false
+        pendingSurface = null
+        navigate(Screen.Player)
+        // Playback starts once the display runs at the film's rate (the HDMI re-sync would
+        // otherwise interrupt the audio) and the Player screen's surface exists.
+        viewModelScope.launch(Dispatchers.IO) {
+            val switched = matchDisplayMode(s)
+            if (switched) waitForAudioPassthrough(a)
+            displayReady = true
+            tryStartPlayer()
+        }
     }
 
     /** Called by the Player screen's SurfaceView: a surface to start on, or null when it's gone. */
     fun onVideoSurface(surface: Surface?) {
+        pendingSurface = surface
         if (surface == null) {
             stopPlayer()
             return
         }
-        if (_screen.value != Screen.Player) return
+        tryStartPlayer()
+    }
+
+    @Volatile private var displayReady = false
+    @Volatile private var pendingSurface: Surface? = null
+    @Volatile private var playerRunning = false
+
+    private fun tryStartPlayer() {
+        if (_screen.value != Screen.Player || !displayReady || playerRunning) return
+        val surface = pendingSurface ?: return
         val s = _session.value ?: return
         val stream = _selected.value ?: return
+        playerRunning = true
         viewModelScope.launch(Dispatchers.IO) { startPlayer(s, stream, surface) }
+    }
+
+    // ------------------------------------------------------------------ display mode (frame-rate matching)
+
+    private val prefs = app.getSharedPreferences("player", android.content.Context.MODE_PRIVATE)
+    private val _matchFrameRate = MutableStateFlow(prefs.getBoolean("matchFrameRate", true))
+    val matchFrameRate: StateFlow<Boolean> = _matchFrameRate
+    fun setMatchFrameRate(on: Boolean) {
+        _matchFrameRate.value = on
+        prefs.edit().putBoolean("matchFrameRate", on).apply()
+    }
+
+    /** Applied by MainActivity to window.attributes.preferredDisplayModeId (0 = system default). */
+    private val _preferredDisplayModeId = MutableStateFlow(0)
+    val preferredDisplayModeId: StateFlow<Int> = _preferredDisplayModeId
+
+    /** Shown on the Player overlay, e.g. "3840x2160 @ 23.976 Hz (matched)" or "Switching the TV to 23.976 Hz…". */
+    private val _displayStatus = MutableStateFlow<String?>(null)
+    val displayStatus: StateFlow<String?> = _displayStatus
+
+    private fun Display.Mode.info() = DisplayModeInfo(modeId, physicalWidth, physicalHeight, refreshRate)
+
+    /**
+     * After an HDMI mode change Fire OS re-reads the receiver's capabilities, and until then it
+     * refuses bitstream AudioTracks (isDirectPlaybackSupported = false). Waits until the format the
+     * audio plan needs is accepted again. Bounded; on timeout playback starts and reports any failure.
+     */
+    private suspend fun waitForAudioPassthrough(stream: AudioStreamInfo) {
+        val plan = (OutputPlanner.plan(stream, _mode.value, _options.value) as? OutputPlanner.Result.Ok)?.plan ?: return
+        if (plan.mode == ConcreteMode.PCM) return
+        val started = System.currentTimeMillis()
+        _displayStatus.value = (_displayStatus.value ?: "") + "  ·  waiting for HDMI audio to return"
+        while (System.currentTimeMillis() - started < AUDIO_PASSTHROUGH_TIMEOUT_MS) {
+            if (AudioCapabilityProbe.isDirectSupported(plan.encoding, plan.sampleRate, plan.channelMask) == true) break
+            delay(200)
+        }
+        val ms = System.currentTimeMillis() - started
+        val ok = AudioCapabilityProbe.isDirectSupported(plan.encoding, plan.sampleRate, plan.channelMask) == true
+        _displayStatus.value = _displayStatus.value?.substringBefore("  ·  waiting")
+        if (ok) DiagnosticsLog.i("display", "HDMI audio accepts ${plan.encodingName} again", mapOf("ms" to ms))
+        else DiagnosticsLog.w("display", "HDMI audio still refuses ${plan.encodingName} after $ms ms; starting anyway")
+    }
+
+    /** Requests the film's frame rate (same resolution) and waits until the TV has switched. Returns true if it switched. Bounded. */
+    private suspend fun matchDisplayMode(s: EngineSession): Boolean {
+        val display = getApplication<Application>().getSystemService(DisplayManager::class.java)?.getDisplay(Display.DEFAULT_DISPLAY)
+        val v = s.info.video.firstOrNull()
+        if (display == null || v == null) return false
+        val current = display.mode.info()
+        if (!_matchFrameRate.value) {
+            _displayStatus.value = "$current (frame-rate matching off)"
+            return false
+        }
+        when (val r = DisplayModeMatcher.choose(current, display.supportedModes.map { it.info() }, v.frameRate)) {
+            is DisplayModeMatcher.Result.Keep -> {
+                _displayStatus.value = "$current (${r.reason})"
+                DiagnosticsLog.i("display", "Display mode kept", mapOf("mode" to current.toString(), "reason" to r.reason))
+                return false
+            }
+            is DisplayModeMatcher.Result.Switch -> {
+                val target = r.mode
+                _displayStatus.value = "Switching the TV to ${"%.3f".format(target.refreshHz)} Hz…"
+                DiagnosticsLog.i("display", "Requesting display mode", mapOf("from" to current.toString(), "to" to target.toString(), "reason" to r.reason))
+                _preferredDisplayModeId.value = target.id
+                val started = System.currentTimeMillis()
+                var reached = false
+                while (System.currentTimeMillis() - started < DISPLAY_SWITCH_TIMEOUT_MS) {
+                    if (display.mode.modeId == target.id) { reached = true; break }
+                    delay(100)
+                }
+                val tookMs = System.currentTimeMillis() - started
+                val now = display.mode.info()
+                if (reached) {
+                    // HDMI renegotiation also resets the audio link; give the receiver time to re-lock.
+                    delay(DISPLAY_AUDIO_RELOCK_MS)
+                    _displayStatus.value = "$now (matched)"
+                    DiagnosticsLog.i("display", "Display mode switched", mapOf("mode" to now.toString(), "ms" to tookMs))
+                } else {
+                    _displayStatus.value = "$now (TV did not switch to ${"%.3f".format(target.refreshHz)} Hz)"
+                    DiagnosticsLog.w("display", "Display mode switch timed out", mapOf("requested" to target.toString(), "current" to now.toString(), "ms" to tookMs))
+                }
+                return true
+            }
+        }
+    }
+
+    private fun restoreDisplayMode() {
+        if (_preferredDisplayModeId.value != 0) {
+            DiagnosticsLog.i("display", "Restoring the default display mode")
+            _preferredDisplayModeId.value = 0
+        }
+        _displayStatus.value = null
     }
 
     @Synchronized
     private fun startPlayer(s: EngineSession, stream: AudioStreamInfo, surface: Surface) {
         stopPlayer()
+        playerRunning = true
         _playerError.value = null
         fun error(msg: String) {
             DiagnosticsLog.e("player", msg)
             _playerError.value = msg
+            playerRunning = false
         }
         val audioPlan = when (val r = OutputPlanner.plan(stream, _mode.value, _options.value)) {
             is OutputPlanner.Result.Ok -> r.plan
@@ -723,7 +850,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         _status.value = e.status.value
         DiagnosticsLog.i(
             "player", "Playing",
-            mapOf("audio" to "${stream.codecKey.label} via ${audioPlan.mode.label}", "video" to (_playerVideo.value?.second?.outputLabel ?: "none")),
+            mapOf(
+                "audio" to "${stream.codecKey.label} via ${audioPlan.mode.label}",
+                "video" to (_playerVideo.value?.second?.outputLabel ?: "none"),
+                "display" to (_displayStatus.value ?: "-"),
+            ),
         )
     }
 
@@ -731,6 +862,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     @Synchronized
     fun stopPlayer() {
+        playerRunning = false
         playerStatsJob?.cancel()
         playerStatsJob = null
         videoEngine?.release()

@@ -11,6 +11,9 @@
 struct OutputUnit {
     std::vector<uint8_t> data;
     int64_t ptsUs = -1;
+    // IEC 61937 pause bursts inserted by the app: output time that isn't in the film, which the
+    // audio clock must leave out to keep lip-sync.
+    bool isPause = false;
 };
 
 // Turns demuxed packets of one audio stream into AudioTrack payloads.
@@ -73,6 +76,12 @@ public:
     int64_t bursts() const { return bursts_; }
     int64_t truehdUnitsDroppedBeforeSync() const { return droppedBeforeSync_; }
     int64_t truehdRestarts() const { return truehdRestarts_; }
+    int64_t truehdParameterChanges() const { return truehdParameterChanges_; }
+
+    // Length of the IEC 61937 pause sent when the TrueHD stream parameters change mid-stream
+    // (e.g. two TrueHD streams joined in one file). The receiver keeps its decoder set up for
+    // the first stream over an unbroken link and goes silent; a pause makes it start afresh.
+    static constexpr int kTrueHdChangePauseMs = 100;
 
 private:
     static int writeCb(void* opaque, const uint8_t* buf, int size);
@@ -82,6 +91,12 @@ private:
     // At such a jump the MAT framing is restarted at the major sync, like after a seek.
     bool truehdDiscontinuity(const AVPacket* pkt);
     int truehdPrevTiming_ = -1;
+    // Major-sync bytes 4..21 of the current TrueHD segment (sync, format info, signature, flags,
+    // peak data rate, substream info). Kept across seeks: a seek into a different segment needs
+    // the same pause.
+    std::vector<uint8_t> truehdParams_;
+    int64_t truehdParameterChanges_ = 0;
+    void emitPause(std::deque<OutputUnit>& out, int ms);
     int truehdSamplesPerFrame_ = 0;
     int64_t truehdRestarts_ = 0;
     // FFmpeg's spdif muxer needs a TrueHD major sync before anything else (it carries the

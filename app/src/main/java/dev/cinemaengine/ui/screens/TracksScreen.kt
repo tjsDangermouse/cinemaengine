@@ -61,12 +61,19 @@ fun TracksScreen(vm: AppViewModel) {
                 )
                 if (default.codecKey.bitstream) {
                     FocusButton(
-                        "Play film (audio Mode A, test)",
+                        "Play film (audio Mode A)",
                         { vm.playFilm(default, dev.cinemaengine.engine.audio.OutputMode.A_RAW) },
                         Modifier.fillMaxWidth().padding(vertical = 4.dp),
                         subtitle = "Same, with the codec's own AudioTrack encoding (Fire OS packs it for HDMI)",
                     )
                 }
+                val match by vm.matchFrameRate.collectAsState()
+                FocusButton(
+                    "Match frame rate: ${if (match) "On" else "Off"}",
+                    { vm.setMatchFrameRate(!match) },
+                    Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                    subtitle = "Switch the TV to the film's frame rate (e.g. 23.976 Hz) before playback",
+                )
             }
             SectionTitle("Audio test bench (audio only, choose a method)")
             info.audio.forEachIndexed { i, a ->

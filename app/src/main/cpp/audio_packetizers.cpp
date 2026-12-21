@@ -190,7 +190,35 @@ int Iec61937Packetizer::push(const AVPacket* pkt, std::deque<OutputUnit>& out, s
         return AVERROR(EINVAL);
     }
     if (st_->codecpar->codec_id == AV_CODEC_ID_TRUEHD) {
-        if (seenMajorSync_ && truehdDiscontinuity(pkt)) {
+        bool paramChange = false;
+        if (pkt->size >= 22 && isTrueHdMajorSync(pkt->data, pkt->size)) {
+            std::vector<uint8_t> params(pkt->data + 4, pkt->data + 22);
+            if (!truehdParams_.empty() && params != truehdParams_) {
+                paramChange = true;
+                truehdParameterChanges_++;
+                auto peakKbps = [](const std::vector<uint8_t>& p) {
+                    int ratebits = p[3] == 0xba ? p[4] >> 4 : p[5] >> 4;
+                    int64_t rate = ((ratebits & 8) ? 44100 : 48000) << (ratebits & 7);
+                    int peak = ((p[14] & 0x7f) << 8) | p[15];  // bytes 18..19 of the unit
+                    return peak * rate / 16 / 1000;
+                };
+                LOGW("TrueHD stream parameters change at %.3f s (peak %lld -> %lld kb/s): %d ms IEC 61937 pause so the receiver restarts",
+                     ptsUs(pkt, st_->time_base) / 1e6, static_cast<long long>(peakKbps(truehdParams_)),
+                     static_cast<long long>(peakKbps(params)), kTrueHdChangePauseMs);
+                // The partly filled MAT frame is dropped with the old muxer; the pause follows
+                // the last complete burst, and the new stream starts at this major sync.
+                emitPause(out, kTrueHdChangePauseMs);
+                std::string err2;
+                if (!init(err2)) {
+                    err = err2;
+                    return AVERROR(EINVAL);
+                }
+                seenMajorSync_ = true;
+                truehdPrevTiming_ = -1;
+            }
+            truehdParams_ = std::move(params);
+        }
+        if (!paramChange && seenMajorSync_ && truehdDiscontinuity(pkt)) {
             truehdRestarts_++;
             LOGW("TrueHD timing jumps at %.3f s (splice in the stream): restarting IEC 61937 MAT framing%s",
                  ptsUs(pkt, st_->time_base) / 1e6,
@@ -243,6 +271,24 @@ int Iec61937Packetizer::push(const AVPacket* pkt, std::deque<OutputUnit>& out, s
         bursts_++;
     }
     return 0;
+}
+
+void Iec61937Packetizer::emitPause(std::deque<OutputUnit>& out, int ms) {
+    // IEC 61937-1 pause bursts (data type 3), one per 20 ms MAT repetition period: 61440 bytes =
+    // 3840 frames of 8 x 16-bit at 192 kHz. Words are little-endian like the spdif muxer's output.
+    constexpr int kPeriodBytes = 61440;
+    constexpr uint16_t kGapFrames = kPeriodBytes / 4;  // in 768 kHz IEC 61937 frames
+    const uint16_t words[6] = {0xF872, 0x4E1F, 0x0003, 32, kGapFrames, 0};
+    for (int t = 0; t < ms; t += 20) {
+        OutputUnit u;
+        u.data.assign(kPeriodBytes, 0);
+        for (int i = 0; i < 6; i++) {
+            u.data[2 * i] = words[i] & 0xFF;
+            u.data[2 * i + 1] = words[i] >> 8;
+        }
+        u.isPause = true;
+        out.push_back(std::move(u));
+    }
 }
 
 bool Iec61937Packetizer::truehdDiscontinuity(const AVPacket* pkt) {

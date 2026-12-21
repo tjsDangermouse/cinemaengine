@@ -45,6 +45,8 @@ object NativeBridge {
     /** Fills [dst] (direct buffer) with exactly one output unit; returns its size or a READ_* code. */
     external fun readChunk(handle: Long, dst: ByteBuffer): Int
     external fun lastChunkPtsUs(handle: Long): Long
+    /** True if the last chunk was an inserted IEC 61937 pause (not film time; the clock leaves it out). */
+    external fun lastChunkIsPause(handle: Long): Boolean
 
     /** Selects the video stream to demux alongside audio (-1 = none). Returns JSON {ok, error}. */
     external fun selectVideo(handle: Long, streamIndex: Int): String

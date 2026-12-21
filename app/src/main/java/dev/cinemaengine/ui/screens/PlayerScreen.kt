@@ -51,6 +51,7 @@ fun PlayerScreen(vm: AppViewModel) {
     val error by vm.playerError.collectAsState()
     val stream by vm.selected.collectAsState()
     val session by vm.session.collectAsState()
+    val display by vm.displayStatus.collectAsState()
 
     var lastKeyMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -114,6 +115,7 @@ fun PlayerScreen(vm: AppViewModel) {
                     fontSize = 13.sp, color = if (v.framesDropped > 0) Palette.Warn else Palette.Muted,
                 )
             }
+            display?.let { Text("Display: $it", fontSize = 13.sp, color = Palette.Text) }
             stream?.let { a ->
                 val plan = status.plan
                 Text(

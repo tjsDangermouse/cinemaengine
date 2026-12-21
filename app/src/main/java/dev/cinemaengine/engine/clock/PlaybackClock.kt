@@ -25,6 +25,15 @@ class AudioTrackClock(
     private val frameRate: Int,
 ) : PlaybackClock {
     @Volatile var anchorPtsUs: Long = -1
+
+    /** Inserted pauses (IEC 61937 pause bursts) since the last (re)start: output time that isn't film time. */
+    private val pauses = java.util.concurrent.CopyOnWriteArrayList<PauseSpan>()
+
+    /** Call on (re)start, together with resetting [anchorPtsUs]: frame counting starts again at 0. */
+    fun resetPauses() = pauses.clear()
+
+    /** Records [frames] of inserted pause written starting at output frame [startFrame]. */
+    fun addPause(startFrame: Long, frames: Long) { pauses.add(PauseSpan(startFrame, frames)) }
     private val ts = AudioTimestamp()
 
     @Volatile var lastSource: String = "none"
@@ -50,6 +59,12 @@ class AudioTrackClock(
             track.playbackHeadPosition.toLong() and 0xFFFFFFFFL
         }
         lastHeadPosition = track.playbackHeadPosition.toLong() and 0xFFFFFFFFL
-        return anchorPtsUs + frames * 1_000_000L / frameRate
+        return anchorPtsUs + (frames - pauseFramesPlayed(pauses, frames)) * 1_000_000L / frameRate
     }
 }
+
+data class PauseSpan(val startFrame: Long, val frames: Long)
+
+/** Frames of inserted pause already played after [played] output frames (a pause in progress counts in part). */
+fun pauseFramesPlayed(pauses: List<PauseSpan>, played: Long): Long =
+    pauses.sumOf { (played - it.startFrame).coerceIn(0, it.frames) }

@@ -12,10 +12,15 @@ enum class OutputMode(val shortLabel: String, val label: String) {
     A_RAW("A", "A: Native compressed AudioTrack"),
     B_IEC61937("B", "B: IEC 61937 passthrough"),
     C_PCM("C", "C: PCM decode (reference)"),
-    D_AUTO("D", "D: Validated automatic"),
+    D_AUTO("D", "D: Automatic"),
 }
 
-/** Strategy actually used once Mode D is resolved. */
+/**
+ * Strategy actually used once Mode D is resolved. Mode D is a fixed rule, chosen from hardware
+ * results on the Fire TV Stick 4K Plus (docs/KNOWN_LIMITATIONS.md): IEC 61937 for every Dolby/DTS
+ * codec, PCM for AAC/LPCM. Fire OS decodes raw AC3/E-AC3 and cuts raw DTS-HD to core, but passes
+ * IEC 61937 through untouched.
+ */
 enum class ConcreteMode(val nativeMode: Int, val label: String) {
     RAW(NativeBridge.MODE_RAW, "Mode A: native compressed AudioTrack"),
     IEC61937(NativeBridge.MODE_IEC61937, "Mode B: IEC 61937"),
@@ -144,29 +149,18 @@ object OutputPlanner {
         data class Error(val failure: PlaybackFailure) : Result
     }
 
-    fun plan(stream: AudioStreamInfo, requested: OutputMode, options: OutputOptions, validated: ValidatedMethod?): Result {
+    fun plan(stream: AudioStreamInfo, requested: OutputMode, options: OutputOptions): Result {
         val key = stream.codecKey
         return when (requested) {
             OutputMode.A_RAW -> planRaw(stream, key, options, requested)
             OutputMode.B_IEC61937 -> planIec(stream, key, options, requested)
             OutputMode.C_PCM -> planPcm(stream, key, options, requested, diagnostic = key.bitstream)
-            OutputMode.D_AUTO -> when {
-                !key.bitstream -> planPcm(stream, key, options, requested, diagnostic = false)
-                validated == null -> Result.Error(
-                    PlaybackFailure(
-                        FailureCategory.NO_VALIDATED_METHOD,
-                        "No validated bitstream method for ${key.label}. Run Mode A or B, confirm the Denon shows " +
-                            "${key.expected.joinToString(" / ") { it.label }}, and save the result. " +
-                            "PCM is not used as a substitute.",
-                    ),
-                )
-                else -> when (validated.mode) {
-                    ConcreteMode.RAW -> planRaw(stream, key, validated.options, requested)
-                    ConcreteMode.IEC61937 -> planIec(stream, key, validated.options, requested)
-                    ConcreteMode.PCM -> Result.Error(
-                        PlaybackFailure(FailureCategory.INTERNAL, "Validated method for ${key.label} is PCM; refusing"),
-                    )
-                }
+            // Mode D never falls back: if IEC 61937 fails for a Dolby/DTS codec, playback fails.
+            // Variants (e.g. DTS core only) are never applied automatically; only the PCM format carries over.
+            OutputMode.D_AUTO -> {
+                val auto = OutputOptions(pcmFloat = options.pcmFloat)
+                if (key.bitstream) planIec(stream, key, auto, requested)
+                else planPcm(stream, key, auto, requested, diagnostic = false)
             }
         }
     }
@@ -264,6 +258,3 @@ object OutputPlanner {
         )
     }
 }
-
-/** A method confirmed on the receiver, used by Mode D. */
-data class ValidatedMethod(val mode: ConcreteMode, val options: OutputOptions, val validatedAtMs: Long)

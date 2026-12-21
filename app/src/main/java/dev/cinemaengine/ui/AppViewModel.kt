@@ -14,6 +14,7 @@ import dev.cinemaengine.engine.demux.AudioStreamInfo
 import dev.cinemaengine.engine.demux.DemuxEngine
 import dev.cinemaengine.engine.demux.EngineSession
 import dev.cinemaengine.engine.demux.FfmpegDemuxEngine
+import dev.cinemaengine.engine.audio.Verdict
 import dev.cinemaengine.engine.diagnostics.DiagnosticsLog
 import dev.cinemaengine.engine.diagnostics.FailureCategory
 import dev.cinemaengine.engine.diagnostics.PlaybackFailure
@@ -418,11 +419,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         _selected.value = stream
         _receiver.value = null
         _options.value = OutputOptions()
-        _mode.value = when {
-            !stream.codecKey.bitstream -> OutputMode.D_AUTO
-            store.validatedMethod(stream.codecKey) != null -> OutputMode.D_AUTO
-            else -> OutputMode.A_RAW
-        }
+        _mode.value = OutputMode.D_AUTO
         _status.value = AudioEngine.Status()
         navigate(Screen.Dashboard)
     }
@@ -450,7 +447,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val stream = _selected.value ?: return
         stop()
         _receiver.value = null
-        when (val r = OutputPlanner.plan(stream, _mode.value, _options.value, store.validatedMethod(stream.codecKey))) {
+        if (_mode.value == OutputMode.D_AUTO && stream.codecKey.bitstream) {
+            val reading = store.modeBReading(stream.codecKey)
+            if (reading?.verdict != Verdict.PASS) {
+                DiagnosticsLog.w(
+                    "audio",
+                    "Mode D sends ${stream.codecKey.label} as IEC 61937, not yet confirmed on the Denon" +
+                        (reading?.let { " (last reading: ${it.receiverFormat.label}, ${it.verdict.name})" } ?: ""),
+                )
+            }
+        }
+        when (val r = OutputPlanner.plan(stream, _mode.value, _options.value)) {
             is OutputPlanner.Result.Error -> {
                 DiagnosticsLog.e("audio", "Cannot start: ${r.failure}")
                 _status.value = AudioEngine.Status(state = AudioEngine.State.FAILED, failure = r.failure)
@@ -473,7 +480,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val s = _session.value ?: return
         val stream = _selected.value ?: return
         stop()
-        val plan = when (val r = OutputPlanner.plan(stream, _mode.value, _options.value, store.validatedMethod(stream.codecKey))) {
+        val plan = when (val r = OutputPlanner.plan(stream, _mode.value, _options.value)) {
             is OutputPlanner.Result.Ok -> r.plan
             is OutputPlanner.Result.Error -> {
                 _message.value = "Cannot dump: ${r.failure}"

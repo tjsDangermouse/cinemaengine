@@ -10,7 +10,6 @@ enum class FailureCategory(val label: String) {
     AUDIO_INIT("Audio initialisation error"),
     AUDIO_WRITE("Audio write error"),
     UNSUPPORTED_MEDIA("Unsupported media format"),
-    NO_VALIDATED_METHOD("No validated bitstream method"),
     BUFFER_STARVATION("Buffer starvation"),
     SYNC("Synchronisation error"),
     ROUTING("HDMI/audio routing limitation"),

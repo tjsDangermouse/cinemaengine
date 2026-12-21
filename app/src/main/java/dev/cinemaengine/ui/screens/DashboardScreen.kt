@@ -62,7 +62,7 @@ fun DashboardScreen(vm: AppViewModel) {
     val log by DiagnosticsLog.recent.collectAsState()
     val a = stream ?: return
     val key = a.codecKey
-    val validated = remember(records, key) { vm.store.validatedMethod(key) }
+    val modeBReading = remember(records, key) { vm.store.modeBReading(key) }
     val startFocus = remember { FocusRequester() }
     InitialFocus(startFocus, a)
 
@@ -91,13 +91,19 @@ fun DashboardScreen(vm: AppViewModel) {
                     OutputMode.A_RAW -> "AudioTrack with the codec's own ENCODING_*"
                     OutputMode.B_IEC61937 -> "ENCODING_IEC61937 bursts (FFmpeg spdif muxer)"
                     OutputMode.C_PCM -> if (key.bitstream) "Diagnostic only: decodes ${key.label}" else "Normal path for ${key.label}"
-                    OutputMode.D_AUTO -> when {
-                        !key.bitstream -> "Decodes ${key.label} to PCM by design"
-                        validated != null -> "Uses validated ${validated.mode.label}"
-                        else -> "No validated method yet for ${key.label}"
-                    }
+                    OutputMode.D_AUTO ->
+                        if (key.bitstream) "Sends ${key.label} as IEC 61937 (Mode B)"
+                        else "Decodes ${key.label} to PCM by design"
                 }
                 FocusButton(m.label, { vm.setMode(m) }, Modifier.fillMaxWidth().padding(vertical = 3.dp), selected = mode == m, subtitle = sub)
+            }
+            if (key.bitstream) {
+                val r = modeBReading
+                when {
+                    r == null -> Note("Mode B not yet confirmed on your Denon for ${key.label}", Palette.Warn)
+                    r.verdict == Verdict.PASS -> Note("Mode B confirmed on your Denon: ${r.receiverFormat.label}", Palette.Good)
+                    else -> Note("Last Mode B reading for ${key.label}: ${r.receiverFormat.label} (${r.verdict.name})", Palette.Bad)
+                }
             }
 
             if (key.bitstream && (mode == OutputMode.A_RAW || mode == OutputMode.B_IEC61937)) {

@@ -6,7 +6,6 @@ import dev.cinemaengine.engine.audio.AudioCodecKey
 import dev.cinemaengine.engine.audio.ConcreteMode
 import dev.cinemaengine.engine.audio.OutputOptions
 import dev.cinemaengine.engine.audio.ReceiverFormat
-import dev.cinemaengine.engine.audio.ValidatedMethod
 import dev.cinemaengine.engine.audio.Verdict
 import dev.cinemaengine.engine.diagnostics.StoragePaths
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -140,14 +139,14 @@ class ValidationStore(private val context: Context) {
     fun delete(id: String) = persist(_records.value.filterNot { it.id == id })
 
     /**
-     * Mode D: the most recent PASS for this codec key using a bitstream method.
-     * A PCM result never qualifies for Dolby/DTS codecs.
+     * The newest saved Denon reading for this codec sent as full IEC 61937 (what Mode D uses), or
+     * null if there is none. Shown as a label only: Mode D plays Dolby/DTS as IEC 61937 either way.
+     * A DTS-core-only run doesn't count as a reading of the full stream.
      */
-    fun validatedMethod(key: AudioCodecKey): ValidatedMethod? =
+    fun modeBReading(key: AudioCodecKey): ValidationRecord? =
         _records.value
-            .filter { it.codecKey == key && it.verdict == Verdict.PASS && it.mode != ConcreteMode.PCM }
+            .filter { it.codecKey == key && it.mode == ConcreteMode.IEC61937 && !it.options.dtsCoreOnly }
             .maxByOrNull { it.timeMs }
-            ?.let { ValidatedMethod(it.mode, it.options, it.timeMs) }
 
     /** Writes a self-contained JSON export next to the logs and returns its path. */
     fun export(): File {
@@ -158,10 +157,12 @@ class ValidationStore(private val context: Context) {
         _records.value.forEach { arr.put(it.toJson()) }
         val summary = JSONObject()
         AudioCodecKey.entries.forEach { key ->
-            val m = validatedMethod(key)
-            summary.put(key.name, if (m == null) JSONObject.NULL else JSONObject().put("mode", m.mode.name).put("options", m.options.toJson()))
+            if (!key.bitstream) return@forEach
+            val r = modeBReading(key)
+            summary.put(key.name, if (r == null) JSONObject.NULL else JSONObject()
+                .put("verdict", r.verdict.name).put("receiverFormat", r.receiverFormat.name).put("timeMs", r.timeMs).put("id", r.id))
         }
-        out.writeText(JSONObject().put("records", arr).put("modeDSelection", summary).toString(2))
+        out.writeText(JSONObject().put("records", arr).put("modeBReadings", summary).toString(2))
         return out
     }
 }

@@ -105,14 +105,25 @@ fun ResultsScreen(vm: AppViewModel) {
 
     Row(Modifier.fillMaxSize().padding(horizontal = 48.dp, vertical = 28.dp), horizontalArrangement = Arrangement.spacedBy(28.dp)) {
         Column(Modifier.width(360.dp).verticalScroll(rememberScrollState())) {
-            ScreenTitle("Validation results", "Mode D uses the newest PASS per codec")
+            ScreenTitle("Validation results", "Mode D sends Dolby/DTS as Mode B and decodes AAC/LPCM to PCM")
             FocusButton("Export", { vm.exportDiagnostics() }, Modifier.focusRequester(first))
             MessagePanel(vm)
-            SectionTitle("Mode D selection")
+            SectionTitle("Mode B on your Denon")
             AudioCodecKey.entries.filter { it.bitstream }.forEach { k ->
-                val m = vm.store.validatedMethod(k)
-                KeyValue(k.label, m?.let { "${it.mode.label} (${it.options.summary(it.mode, k)})" } ?: "not validated",
-                    if (m != null) Palette.Good else Palette.Muted)
+                val r = vm.store.modeBReading(k)
+                KeyValue(
+                    k.label,
+                    when {
+                        r == null -> "not yet confirmed"
+                        r.verdict == Verdict.PASS -> "confirmed: ${r.receiverFormat.label}"
+                        else -> "${r.receiverFormat.label} (${r.verdict.name})"
+                    },
+                    when {
+                        r == null -> Palette.Muted
+                        r.verdict == Verdict.PASS -> Palette.Good
+                        else -> Palette.Bad
+                    },
+                )
             }
         }
         LazyColumn(Modifier.fillMaxWidth()) {

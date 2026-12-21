@@ -13,7 +13,7 @@ A dedicated home-cinema media player for Amazon Fire TV (Fire OS 8 / Android 11,
 | `app/src/main/cpp/` | Native engine (C++17, JNI): FFmpeg demux, audio probe, raw / IEC 61937 / PCM packetisers |
 | `app/src/main/java/dev/cinemaengine/engine/` | Engine modules in Kotlin: `source`, `demux`, `audio`, `clock`, `diagnostics`, `nativebridge` |
 | `app/src/main/java/dev/cinemaengine/provider/` | Media providers, separate from the engine: `MediaProvider` interface, original-resource selection, delivery check, and `dlna/` (SSDP, device description, ContentDirectory, DIDL-Lite) |
-| `app/src/main/java/dev/cinemaengine/validation/` | Saved validation results (drives Mode D) and encrypted recent URLs |
+| `app/src/main/java/dev/cinemaengine/validation/` | Saved Denon readings (shown next to Mode D) and encrypted recent URLs |
 | `app/src/main/java/dev/cinemaengine/ui/` | Jetpack Compose for TV screens |
 | `native/ffmpeg/build_ffmpeg.sh` | Reproducible FFmpeg build (pinned 7.1.1, SHA-256 verified, LGPL only) |
 | `tools/` | Synthetic test-media generator, mock DLNA server, and output-dump comparison against host FFmpeg |

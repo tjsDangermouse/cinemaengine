@@ -1,0 +1,647 @@
+package dev.cinemaengine.ui
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import dev.cinemaengine.engine.audio.AudioCapabilityProbe
+import dev.cinemaengine.engine.audio.AudioEncodings
+import dev.cinemaengine.engine.audio.AudioEngine
+import dev.cinemaengine.engine.audio.OutputMode
+import dev.cinemaengine.engine.audio.OutputOptions
+import dev.cinemaengine.engine.audio.OutputPlanner
+import dev.cinemaengine.engine.audio.ReceiverFormat
+import dev.cinemaengine.engine.demux.AudioStreamInfo
+import dev.cinemaengine.engine.demux.DemuxEngine
+import dev.cinemaengine.engine.demux.EngineSession
+import dev.cinemaengine.engine.demux.FfmpegDemuxEngine
+import dev.cinemaengine.engine.diagnostics.DiagnosticsLog
+import dev.cinemaengine.engine.diagnostics.FailureCategory
+import dev.cinemaengine.engine.diagnostics.PlaybackFailure
+import dev.cinemaengine.engine.diagnostics.Redact
+import dev.cinemaengine.engine.diagnostics.StoragePaths
+import dev.cinemaengine.engine.nativebridge.NativeBridge
+import dev.cinemaengine.engine.source.HttpMediaSource
+import dev.cinemaengine.engine.source.MediaSource
+import dev.cinemaengine.engine.source.SourceStats
+import dev.cinemaengine.provider.BrowsePage
+import dev.cinemaengine.provider.DeliveryCheck
+import dev.cinemaengine.provider.MediaEntry
+import dev.cinemaengine.provider.MediaProvider
+import dev.cinemaengine.provider.OriginalEvidence
+import dev.cinemaengine.provider.ResolvedMedia
+import dev.cinemaengine.provider.Resolution
+import dev.cinemaengine.provider.dlna.DlnaDevice
+import dev.cinemaengine.provider.dlna.DlnaDiscovery
+import dev.cinemaengine.provider.dlna.DlnaProvider
+import dev.cinemaengine.validation.RecentSources
+import dev.cinemaengine.validation.ValidationRecord
+import dev.cinemaengine.validation.ValidationStore
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+sealed interface Screen {
+    data object Home : Screen
+    data object AddServer : Screen
+    data object Library : Screen
+    data object UrlEntry : Screen
+    data object Tracks : Screen
+    data object Dashboard : Screen
+    data object Capabilities : Screen
+    data object Results : Screen
+    data object Log : Screen
+}
+
+class AppViewModel(app: Application) : AndroidViewModel(app) {
+
+    companion object {
+        const val OPEN_TIMEOUT_MS = 30_000
+    }
+
+    val store = ValidationStore(app)
+    val recentSources = RecentSources(app)
+
+    private val backStack = ArrayDeque<Screen>()
+    private val _screen = MutableStateFlow<Screen>(Screen.Home)
+    val screen: StateFlow<Screen> = _screen
+
+    data class OpenProgress(val sourceName: String, val startedMs: Long, val timeoutMs: Int)
+
+    private val _opening = MutableStateFlow<OpenProgress?>(null)
+    val opening: StateFlow<OpenProgress?> = _opening
+    private val _openFailure = MutableStateFlow<PlaybackFailure?>(null)
+    val openFailure: StateFlow<PlaybackFailure?> = _openFailure
+
+    private val _session = MutableStateFlow<EngineSession?>(null)
+    val session: StateFlow<EngineSession?> = _session
+    var sourceName: String = ""
+        private set
+
+    private val _selected = MutableStateFlow<AudioStreamInfo?>(null)
+    val selected: StateFlow<AudioStreamInfo?> = _selected
+    private val _mode = MutableStateFlow(OutputMode.A_RAW)
+    val mode: StateFlow<OutputMode> = _mode
+    private val _options = MutableStateFlow(OutputOptions())
+    val options: StateFlow<OutputOptions> = _options
+    private val _receiver = MutableStateFlow<ReceiverFormat?>(null)
+    val receiver: StateFlow<ReceiverFormat?> = _receiver
+
+    private var engine: AudioEngine? = null
+    private val _status = MutableStateFlow(AudioEngine.Status())
+    val status: StateFlow<AudioEngine.Status> = _status
+
+    private val _capabilities = MutableStateFlow<AudioCapabilityProbe.Report?>(null)
+    val capabilities: StateFlow<AudioCapabilityProbe.Report?> = _capabilities
+
+    /** Optional automation from the launch intent: select stream, mode, and start once opened. */
+    data class AutoStart(val streamIndex: Int?, val mode: OutputMode?, val start: Boolean, val dump: Boolean = false)
+    private var pendingAuto: AutoStart? = null
+    fun setAutoStart(a: AutoStart?) {
+        pendingAuto = a
+    }
+
+    private val _message = MutableStateFlow<String?>(null)
+    val message: StateFlow<String?> = _message
+
+    // ------------------------------------------------------------------ network sources state
+
+    val discovery = DlnaDiscovery(app)
+
+    data class DiscoveryState(
+        val running: Boolean = false,
+        val startedMs: Long = 0,
+        val windowMs: Long = 4_000,
+        val result: DlnaDiscovery.Result? = null,
+    )
+    private val _discoveryState = MutableStateFlow(DiscoveryState())
+    val discoveryState: StateFlow<DiscoveryState> = _discoveryState
+    private val _servers = MutableStateFlow<List<DlnaDevice>>(emptyList())
+    val servers: StateFlow<List<DlnaDevice>> = _servers
+
+    data class AddServerState(val running: Boolean = false, val problems: List<String> = emptyList())
+    private val _addServer = MutableStateFlow(AddServerState())
+    val addServer: StateFlow<AddServerState> = _addServer
+
+    /** One level of the library hierarchy. */
+    data class LibraryLevel(
+        val containerId: String,
+        val title: String,
+        val entries: List<MediaEntry> = emptyList(),
+        val total: Int = 0,
+        val nextStart: Int = 0,
+        val hasMore: Boolean = true,
+        val loading: Boolean = false,
+        val loadingSinceMs: Long = 0,
+        val error: String? = null,
+    )
+    data class LibraryState(val provider: MediaProvider, val stack: List<LibraryLevel>) {
+        val current: LibraryLevel get() = stack.last()
+        val path: String get() = stack.joinToString(" / ") { it.title }
+    }
+    private val _library = MutableStateFlow<LibraryState?>(null)
+    val library: StateFlow<LibraryState?> = _library
+    private val _rejection = MutableStateFlow<Resolution.Rejected?>(null)
+    val rejection: StateFlow<Resolution.Rejected?> = _rejection
+
+    /** The stream that is open, how it was chosen, and what arrived. */
+    private val _resolved = MutableStateFlow<ResolvedMedia?>(null)
+    val resolved: StateFlow<ResolvedMedia?> = _resolved
+    private val _delivery = MutableStateFlow<DeliveryCheck.Report?>(null)
+    val delivery: StateFlow<DeliveryCheck.Report?> = _delivery
+
+    data class NetworkStatus(
+        val stats: SourceStats = SourceStats(),
+        /** Bytes per second over the last polling window. */
+        val recentBps: Double = 0.0,
+        val averageBps: Double = 0.0,
+        /** Whole-file bitrate: in Phase 1 the demuxer still reads every byte, video included. */
+        val requiredBps: Long = 0,
+    )
+    private val _network = MutableStateFlow(NetworkStatus())
+    val network: StateFlow<NetworkStatus> = _network
+    private var lastNetSample: Pair<Long, Long>? = null // (timeMs, bytes)
+
+    val ffmpegInfo: String = runCatching { NativeBridge.nativeVersionInfo() }.getOrElse { "native library failed to load: ${it.message}" }
+
+    init {
+        DiagnosticsLog.i("app", "CinemaEngine started", mapOf("ffmpeg" to ffmpegInfo))
+        refreshCapabilities()
+        discoverServers()
+        viewModelScope.launch {
+            var tick = 0
+            while (true) {
+                engine?.let { e ->
+                    e.poll()
+                    _status.value = e.status.value
+                }
+                runCatching { DiagnosticsLog.ingestNative(NativeBridge.drainLogs()) }
+                if (++tick % 4 == 0) pollNetwork()
+                delay(250)
+            }
+        }
+    }
+
+    private fun pollNetwork() {
+        val s = _session.value ?: run {
+            lastNetSample = null
+            return
+        }
+        val stats = s.source.stats()
+        val now = System.currentTimeMillis()
+        val prev = lastNetSample
+        val recent = if (prev != null && now > prev.first) (stats.bytesRead - prev.second) * 1000.0 / (now - prev.first) else 0.0
+        lastNetSample = now to stats.bytesRead
+        val avg = if (now > stats.openedAtMs) stats.bytesRead * 1000.0 / (now - stats.openedAtMs) else 0.0
+        _network.value = NetworkStatus(stats, recent, avg, s.info.bitRate / 8)
+    }
+
+    // ------------------------------------------------------------------ navigation
+
+    fun navigate(s: Screen) {
+        backStack.addLast(_screen.value)
+        _screen.value = s
+    }
+
+    /** Returns false when already at the root (let the system handle Back). */
+    fun back(): Boolean {
+        val lib = _library.value
+        if (_screen.value == Screen.Library && lib != null && lib.stack.size > 1) {
+            _rejection.value = null
+            _library.value = lib.copy(stack = lib.stack.dropLast(1))
+            return true
+        }
+        val prev = backStack.removeLastOrNull() ?: return false
+        if (_screen.value == Screen.Dashboard) stop()
+        _screen.value = prev
+        return true
+    }
+
+    fun clearMessage() {
+        _message.value = null
+    }
+
+    // ------------------------------------------------------------------ servers & library
+
+    fun discoverServers() {
+        if (_discoveryState.value.running) return
+        _discoveryState.value = DiscoveryState(running = true, startedMs = System.currentTimeMillis(), result = _discoveryState.value.result)
+        viewModelScope.launch {
+            val found = mutableListOf<DlnaDevice>()
+            val result = discovery.discover { d ->
+                synchronized(found) { found += d }
+                _servers.value = mergeServers(_servers.value, listOf(d))
+            }
+            // Keep only servers seen in this round (plus the one being browsed, if any).
+            val browsing = (_library.value?.provider as? DlnaProvider)?.device
+            _servers.value = mergeServers(result.devices, listOfNotNull(browsing))
+            _discoveryState.value = _discoveryState.value.copy(running = false, result = result)
+        }
+    }
+
+    private fun mergeServers(a: List<DlnaDevice>, b: List<DlnaDevice>): List<DlnaDevice> =
+        (a + b).distinctBy { it.udn }.sortedWith(compareByDescending<DlnaDevice> { it.isPlex }.thenBy { it.friendlyName.lowercase() })
+
+    fun addServer(address: String) {
+        if (address.isBlank() || _addServer.value.running) return
+        _addServer.value = AddServerState(running = true)
+        viewModelScope.launch {
+            val r = discovery.resolveManual(address)
+            _addServer.value = AddServerState(running = false, problems = if (r.devices.isEmpty()) r.problems else emptyList())
+            r.devices.firstOrNull()?.let { d ->
+                _servers.value = mergeServers(_servers.value, listOf(d))
+                openServer(d, replaceScreen = true)
+            }
+        }
+    }
+
+    fun forgetManualServers() {
+        discovery.manualLocations().forEach { discovery.removeManual(it) }
+        _message.value = "Manual servers removed."
+        discoverServers()
+    }
+
+    fun openServer(d: DlnaDevice, replaceScreen: Boolean = false) {
+        val provider = DlnaProvider(d)
+        _rejection.value = null
+        _library.value = LibraryState(provider, listOf(LibraryLevel(provider.rootId, d.friendlyName)))
+        if (replaceScreen) _screen.value = Screen.Library else navigate(Screen.Library)
+        loadMore()
+    }
+
+    fun openContainer(c: MediaEntry.Container) {
+        val lib = _library.value ?: return
+        _rejection.value = null
+        _library.value = lib.copy(stack = lib.stack + LibraryLevel(c.id, c.title))
+        loadMore()
+    }
+
+    /** Loads the next page of the current container. Also used for retry after an error. */
+    fun loadMore() {
+        val lib = _library.value ?: return
+        val level = lib.current
+        if (level.loading || (!level.hasMore && level.error == null)) return
+        val started = level.copy(loading = true, loadingSinceMs = System.currentTimeMillis(), error = null)
+        replaceLevel(level.containerId, started)
+        viewModelScope.launch {
+            val page: Result<BrowsePage> = withContext(Dispatchers.IO) {
+                runCatching { lib.provider.browse(level.containerId, level.nextStart, BrowsePage.REQUEST_PAGE_SIZE) }
+            }
+            val cur = _library.value?.stack?.firstOrNull { it.containerId == level.containerId } ?: return@launch
+            page.onSuccess { p ->
+                replaceLevel(
+                    level.containerId,
+                    cur.copy(
+                        entries = cur.entries + p.entries, total = p.total, nextStart = p.start + p.returned,
+                        hasMore = p.hasMore && p.returned > 0, loading = false,
+                    ),
+                )
+            }.onFailure { e ->
+                val msg = "${e.javaClass.simpleName}: ${Redact.text(e.message)}"
+                DiagnosticsLog.e("dlna", "Browse failed: $msg", mapOf("container" to level.title))
+                replaceLevel(level.containerId, cur.copy(loading = false, error = msg))
+            }
+        }
+    }
+
+    private fun replaceLevel(containerId: String, level: LibraryLevel) {
+        val lib = _library.value ?: return
+        _library.value = lib.copy(stack = lib.stack.map { if (it.containerId == containerId) level else it })
+    }
+
+    fun openItem(item: MediaEntry.Item) {
+        val lib = _library.value ?: return
+        _rejection.value = null
+        when (val r = lib.provider.resolve(item)) {
+            is Resolution.Rejected -> {
+                DiagnosticsLog.e("dlna", "Item rejected: ${r.reason}", mapOf("item" to r.title))
+                _rejection.value = r
+            }
+            is Resolution.Ok -> {
+                // Progress and failures are shown on the library screen itself.
+                openSource(item.title, r.media) { lib.provider.openSource(r.media) }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ sources
+
+    /** Direct HTTP(S) URL: secondary diagnostic path that bypasses DLNA. */
+    fun openUrl(url: String) {
+        recentSources.remember(url)
+        val name = Redact.url(url).substringAfterLast('/').substringBefore('?').ifEmpty { Redact.url(url) }
+        val direct = ResolvedMedia(
+            title = name, url = url, requestHeaders = emptyMap(), providerName = "Direct URL",
+            resource = null, evidence = OriginalEvidence.DIRECT_URL, candidates = emptyList(),
+        )
+        openSource(name, direct) { HttpMediaSource(url) }
+    }
+
+    private fun openSource(name: String, resolved: ResolvedMedia, factory: () -> MediaSource) {
+        closeSession()
+        _openFailure.value = null
+        _opening.value = OpenProgress(name, System.currentTimeMillis(), OPEN_TIMEOUT_MS)
+        sourceName = name
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                try {
+                    FfmpegDemuxEngine.open(factory(), OPEN_TIMEOUT_MS)
+                } catch (e: Exception) {
+                    val failure = PlaybackFailure(FailureCategory.NETWORK, Redact.text(e.message) ?: e.javaClass.simpleName)
+                    DiagnosticsLog.e("source", "Could not open source: $failure")
+                    DemuxEngine.OpenResult.Failed(failure)
+                }
+            }
+            _opening.value = null
+            when (result) {
+                is DemuxEngine.OpenResult.Ok -> {
+                    val report = DeliveryCheck.evaluate(resolved, result.session.source.stats(), result.session.info)
+                    DiagnosticsLog.log(
+                        if (report.status == DeliveryCheck.Status.ORIGINAL_DECLARED) DiagnosticsLog.Level.INFO else DiagnosticsLog.Level.WARN,
+                        "delivery", "Delivery check: ${report.status.label}",
+                        mapOf(
+                            "evidence" to resolved.evidence.name, "findings" to report.findings.joinToString(" | "),
+                            "advertised" to report.advertised.joinToString(", "), "delivered" to report.delivered.joinToString(", "),
+                        ),
+                    )
+                    if (report.blocksPlayback) {
+                        result.session.close()
+                        _openFailure.value = PlaybackFailure(FailureCategory.TRANSCODED_SOURCE, report.findings.joinToString(" "))
+                        return@launch
+                    }
+                    _resolved.value = resolved
+                    _delivery.value = report
+                    _session.value = result.session
+                    lastNetSample = null
+                    navigate(Screen.Tracks)
+                    applyAutoStart(result.session)
+                }
+                is DemuxEngine.OpenResult.Failed -> _openFailure.value = result.failure
+            }
+        }
+    }
+
+    private fun applyAutoStart(s: EngineSession) {
+        val a = pendingAuto ?: return
+        pendingAuto = null
+        val stream = s.info.audio.firstOrNull { it.index == a.streamIndex } ?: s.info.audio.firstOrNull { it.isDefault } ?: s.info.audio.firstOrNull() ?: return
+        DiagnosticsLog.i("app", "Auto-select from launch intent", mapOf("stream" to stream.index, "mode" to a.mode?.name, "start" to a.start))
+        selectTrack(stream)
+        a.mode?.let { _mode.value = it }
+        if (a.dump) dumpOutput() else if (a.start) start()
+    }
+
+    fun closeSession() {
+        engine?.release()
+        engine = null
+        _status.value = AudioEngine.Status()
+        _session.value?.close()
+        _session.value = null
+        _selected.value = null
+        _resolved.value = null
+        _delivery.value = null
+        _network.value = NetworkStatus()
+    }
+
+    // ------------------------------------------------------------------ track & mode
+
+    fun selectTrack(stream: AudioStreamInfo) {
+        stop()
+        _selected.value = stream
+        _receiver.value = null
+        _options.value = OutputOptions()
+        _mode.value = when {
+            !stream.codecKey.bitstream -> OutputMode.D_AUTO
+            store.validatedMethod(stream.codecKey) != null -> OutputMode.D_AUTO
+            else -> OutputMode.A_RAW
+        }
+        _status.value = AudioEngine.Status()
+        navigate(Screen.Dashboard)
+    }
+
+    fun setMode(m: OutputMode) {
+        stop()
+        _mode.value = m
+        _receiver.value = null
+    }
+
+    fun updateOptions(f: (OutputOptions) -> OutputOptions) {
+        stop()
+        _options.value = f(_options.value)
+        _receiver.value = null
+    }
+
+    fun setReceiver(r: ReceiverFormat) {
+        _receiver.value = r
+    }
+
+    // ------------------------------------------------------------------ transport
+
+    fun start() {
+        val s = _session.value ?: return
+        val stream = _selected.value ?: return
+        stop()
+        _receiver.value = null
+        when (val r = OutputPlanner.plan(stream, _mode.value, _options.value, store.validatedMethod(stream.codecKey))) {
+            is OutputPlanner.Result.Error -> {
+                DiagnosticsLog.e("audio", "Cannot start: ${r.failure}")
+                _status.value = AudioEngine.Status(state = AudioEngine.State.FAILED, failure = r.failure)
+            }
+            is OutputPlanner.Result.Ok -> viewModelScope.launch {
+                val e = engine ?: AudioEngine(s).also { engine = it }
+                val ok = withContext(Dispatchers.IO) { e.prepare(r.plan, stream.index) }
+                if (ok) e.start()
+                _status.value = e.status.value
+            }
+        }
+    }
+
+    /**
+     * Writes exactly what the selected output mode would send to AudioTrack into a file, without
+     * playing it. Used to verify the packetizers offline, e.g. by comparing Mode B output
+     * byte-for-byte with `ffmpeg -i in.mkv -map 0:a -c copy -f spdif ref.spdif`.
+     */
+    fun dumpOutput() {
+        val s = _session.value ?: return
+        val stream = _selected.value ?: return
+        stop()
+        val plan = when (val r = OutputPlanner.plan(stream, _mode.value, _options.value, store.validatedMethod(stream.codecKey))) {
+            is OutputPlanner.Result.Ok -> r.plan
+            is OutputPlanner.Result.Error -> {
+                _message.value = "Cannot dump: ${r.failure}"
+                return
+            }
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val cfg = JSONObject(NativeBridge.configure(s.handle, stream.index, plan.mode.nativeMode, plan.options.truehdChunk, plan.options.dtsCoreOnly, plan.dtshdRate, plan.channelCount, plan.options.pcmFloat))
+            if (!cfg.optBoolean("ok")) {
+                _message.value = "Dump configure failed: ${cfg.optString("error")}"
+                return@launch
+            }
+            NativeBridge.seek(s.handle, 0)
+            val out = File(StoragePaths.dir(getApplication(), "dumps"), "${sourceName.substringBeforeLast('.')}-s${stream.index}-${plan.mode.name}.bin")
+            val buf = java.nio.ByteBuffer.allocateDirect(2 * 1024 * 1024)
+            val bytes = ByteArray(buf.capacity())
+            var units = 0L
+            var total = 0L
+            var result = 0
+            try {
+                out.outputStream().buffered().use { os ->
+                    while (true) {
+                        buf.clear()
+                        result = NativeBridge.readChunk(s.handle, buf)
+                        if (result <= 0) break
+                        buf.get(bytes, 0, result)
+                        os.write(bytes, 0, result)
+                        units++
+                        total += result
+                    }
+                }
+            } catch (e: java.io.IOException) {
+                val msg = "Dump failed writing ${out.absolutePath}: ${e.message}"
+                DiagnosticsLog.e("dump", msg)
+                _message.value = msg
+                return@launch
+            }
+            val outcome = if (result == NativeBridge.READ_EOF) "complete" else "stopped with code $result: ${NativeBridge.lastError(s.handle)}"
+            val msg = "Dumped ${plan.mode.label} (${plan.encodingName} @ ${plan.sampleRate} Hz): $units units, $total bytes, $outcome -> ${out.absolutePath}"
+            DiagnosticsLog.i("dump", msg, mapOf("native" to cfg.optString("description"), "stats" to NativeBridge.stats(s.handle)))
+            _message.value = msg
+        }
+    }
+
+    fun stop() {
+        engine?.stop()
+        engine?.let { _status.value = it.status.value }
+    }
+
+    fun pauseResume() {
+        val e = engine ?: return
+        if (e.status.value.state == AudioEngine.State.PAUSED) e.resume() else e.pause()
+    }
+
+    fun seekBy(deltaUs: Long) {
+        val e = engine ?: return
+        val pos = e.status.value.positionUs.takeIf { it >= 0 } ?: e.status.value.lastWrittenPtsUs.coerceAtLeast(0)
+        viewModelScope.launch(Dispatchers.IO) { e.seekTo(pos + deltaUs) }
+    }
+
+    fun restartFromBeginning() {
+        val e = engine ?: return
+        viewModelScope.launch(Dispatchers.IO) { e.seekTo(0) }
+    }
+
+    // ------------------------------------------------------------------ results
+
+    fun saveResult(): Boolean {
+        val stream = _selected.value ?: return false
+        val st = _status.value
+        val plan = st.plan
+        val received = _receiver.value
+        if (plan == null || received == null) {
+            _message.value = "Start playback and choose what the Denon shows before saving."
+            return false
+        }
+        val caps = _capabilities.value
+        val record = ValidationRecord(
+            id = ValidationRecord.newId(),
+            timeMs = System.currentTimeMillis(),
+            codecKey = stream.codecKey,
+            sourceName = sourceName,
+            streamDescription = stream.label,
+            mode = plan.mode,
+            options = plan.options,
+            encodingName = plan.encodingName,
+            sampleRate = plan.sampleRate,
+            channelMaskName = AudioEncodings.channelMaskName(plan.channelMask),
+            appDirectSupported = st.directSupported,
+            appTrackInit = st.trackInit,
+            appBytesWritten = st.bytesWritten,
+            appUnderruns = st.underruns,
+            appError = st.failure?.toString(),
+            appRoutedDevice = st.routedDevice,
+            receiverFormat = received,
+            surroundSetting = caps?.globalSettings?.entries?.joinToString { "${it.key}=${it.value}" } ?: "",
+            deviceModel = ValidationRecord.deviceModel(),
+            deviceBuild = ValidationRecord.deviceBuild(),
+            notes = plan.notes.joinToString("; "),
+            sourceDelivery = listOfNotNull(
+                _resolved.value?.providerName,
+                _delivery.value?.status?.name,
+                _resolved.value?.evidence?.name,
+            ).joinToString(" / "),
+        )
+        store.add(record)
+        DiagnosticsLog.i("validation", "Result saved", mapOf("record" to record.toJson().toString()))
+        _message.value = "Saved: ${record.codecKey.label} via ${record.mode.label} = ${received.label} (${record.verdict.name})"
+        return true
+    }
+
+    fun deleteResult(id: String) = store.delete(id)
+
+    // ------------------------------------------------------------------ diagnostics
+
+    fun refreshCapabilities() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val report = runCatching { AudioCapabilityProbe.probe(getApplication()) }.getOrNull()
+            _capabilities.value = report
+            if (report != null) {
+                DiagnosticsLog.i("capabilities", "Probed audio capabilities", mapOf("report" to capabilitiesJson(report).toString()))
+            }
+        }
+    }
+
+    fun exportDiagnostics() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val app = getApplication<Application>()
+            val dir = StoragePaths.dir(app, "exports")
+            val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
+            val validations = store.export()
+            val caps = _capabilities.value?.let { File(dir, "capabilities-$stamp.json").apply { writeText(capabilitiesJson(it).toString(2)) } }
+            val ffmpeg = File(dir, "engine-$stamp.json").apply { writeText(JSONObject(ffmpegInfo).toString(2)) }
+            val msg = "Exported to ${dir.absolutePath}: ${validations.name}, ${caps?.name ?: "(no capabilities)"}, ${ffmpeg.name}. " +
+                "Logs: ${DiagnosticsLog.logDirectory?.absolutePath}"
+            DiagnosticsLog.i("export", msg)
+            _message.value = msg
+        }
+    }
+
+    fun capabilitiesJson(r: AudioCapabilityProbe.Report): JSONObject {
+        val o = JSONObject()
+        o.put("device", JSONObject(r.device as Map<*, *>))
+        o.put("outputs", JSONArray().apply {
+            r.outputs.forEach { d ->
+                put(JSONObject().put("id", d.id).put("type", d.type).put("name", d.name)
+                    .put("encodings", JSONArray(d.encodings)).put("channelCounts", JSONArray(d.channelCounts))
+                    .put("sampleRates", JSONArray(d.sampleRates)))
+            }
+        })
+        o.put("hdmiPlugEncodings", r.hdmiPlugEncodings?.let { JSONArray(it) } ?: JSONObject.NULL)
+        o.put("hdmiPlugMaxChannels", r.hdmiPlugMaxChannels ?: JSONObject.NULL)
+        o.put("globalSettings", JSONObject(r.globalSettings.mapValues { it.value ?: JSONObject.NULL }))
+        o.put("audioManager", JSONObject(r.audioManagerProps.mapValues { it.value ?: JSONObject.NULL }))
+        o.put("directPlayback", JSONArray().apply {
+            r.direct.forEach { d ->
+                put(JSONObject().put("label", d.label).put("encoding", AudioEncodings.name(d.encoding))
+                    .put("sampleRate", d.sampleRate).put("channelMask", AudioEncodings.channelMaskName(d.channelMask))
+                    .put("isDirectPlaybackSupported", d.directSupported ?: JSONObject.NULL)
+                    .put("minBufferSize", d.minBufferSize))
+            }
+        })
+        o.put("audioDecoders", JSONArray(r.audioDecoders))
+        return o
+    }
+
+    override fun onCleared() {
+        closeSession()
+        super.onCleared()
+    }
+}

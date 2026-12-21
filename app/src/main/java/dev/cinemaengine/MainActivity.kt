@@ -1,0 +1,91 @@
+package dev.cinemaengine
+
+import android.content.Intent
+import android.os.Bundle
+import android.view.WindowManager
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.viewModels
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import dev.cinemaengine.engine.audio.AudioEngine
+import dev.cinemaengine.engine.audio.OutputMode
+import dev.cinemaengine.engine.diagnostics.DiagnosticsLog
+import dev.cinemaengine.ui.AppViewModel
+import dev.cinemaengine.ui.CinemaTheme
+import dev.cinemaengine.ui.Screen
+import dev.cinemaengine.ui.screens.AddServerScreen
+import dev.cinemaengine.ui.screens.CapabilitiesScreen
+import dev.cinemaengine.ui.screens.DashboardScreen
+import dev.cinemaengine.ui.screens.HomeScreen
+import dev.cinemaengine.ui.screens.LibraryScreen
+import dev.cinemaengine.ui.screens.LogScreen
+import dev.cinemaengine.ui.screens.ResultsScreen
+import dev.cinemaengine.ui.screens.TracksScreen
+import dev.cinemaengine.ui.screens.UrlScreen
+
+class MainActivity : ComponentActivity() {
+    private val vm: AppViewModel by viewModels()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent {
+            CinemaTheme { AppRoot(vm) }
+        }
+        if (savedInstanceState == null) handleLaunchIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleLaunchIntent(intent)
+    }
+
+    /**
+     * Scripted tests from a computer (the media itself is always on the network):
+     *   adb shell am start -n <package>/dev.cinemaengine.MainActivity --es url 'http://...'
+     * Optionally select a track and mode and start playback:
+     *   ... --ei stream 1 --es mode B --ez autostart true
+     * or write the selected mode's output to /sdcard/Download/CinemaEngine/dumps/ instead of playing it:
+     *   ... --es mode B --ez dump true
+     */
+    private fun handleLaunchIntent(intent: Intent?) {
+        val url = intent?.getStringExtra("url")
+        val mode = intent?.getStringExtra("mode")?.uppercase()?.let { m -> OutputMode.entries.firstOrNull { it.shortLabel == m } }
+        val stream = intent?.takeIf { it.hasExtra("stream") }?.getIntExtra("stream", -1)
+        val autostart = intent?.getBooleanExtra("autostart", false) ?: false
+        val dump = intent?.getBooleanExtra("dump", false) ?: false
+        vm.setAutoStart(if (mode != null || stream != null || autostart || dump) AppViewModel.AutoStart(stream, mode, autostart, dump) else null)
+        if (!url.isNullOrBlank()) {
+            DiagnosticsLog.i("app", "Opening URL from launch intent")
+            vm.openUrl(url)
+        }
+    }
+
+    fun setKeepScreenOn(on: Boolean) {
+        if (on) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+
+    @Composable
+    private fun AppRoot(vm: AppViewModel) {
+        val screen by vm.screen.collectAsState()
+        val status by vm.status.collectAsState()
+        setKeepScreenOn(status.state == AudioEngine.State.PLAYING || status.state == AudioEngine.State.PAUSED)
+
+        BackHandler(enabled = screen != Screen.Home) { vm.back() }
+
+        when (screen) {
+            Screen.Home -> HomeScreen(vm)
+            Screen.AddServer -> AddServerScreen(vm)
+            Screen.Library -> LibraryScreen(vm)
+            Screen.UrlEntry -> UrlScreen(vm)
+            Screen.Tracks -> TracksScreen(vm)
+            Screen.Dashboard -> DashboardScreen(vm)
+            Screen.Capabilities -> CapabilitiesScreen(vm)
+            Screen.Results -> ResultsScreen(vm)
+            Screen.Log -> LogScreen(vm)
+        }
+    }
+}

@@ -25,3 +25,15 @@ venv/
 # Logs
 *.log
 npm-debug.log*
+
+# Native build outputs
+native/ffmpeg/work/
+native/ffmpeg/out/
+.gradle/
+.kotlin/
+local.properties
+app/.cxx/
+*.apk
+*.aab
+*.jks
+*.keystore

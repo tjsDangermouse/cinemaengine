@@ -1,0 +1,164 @@
+#include "audio_session.h"
+
+#include <cstring>
+
+#include "json_writer.h"
+#include "native_log.h"
+
+AudioSession::AudioSession(std::unique_ptr<DemuxEngine> demux) : demux_(std::move(demux)) {
+    pkt_ = av_packet_alloc();
+}
+
+void AudioSession::setError(const std::string& e) {
+    std::lock_guard<std::mutex> lock(errMutex_);
+    lastError_ = e;
+}
+
+std::string AudioSession::lastError() const {
+    std::lock_guard<std::mutex> lock(errMutex_);
+    return lastError_;
+}
+
+std::string AudioSession::configure(const SessionConfig& cfg) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    JsonWriter j;
+    j.beginObject();
+    AVStream* st = demux_->stream(cfg.streamIndex);
+    if (!st || st->codecpar->codec_type != AVMEDIA_TYPE_AUDIO) {
+        j.kv("ok", false).kv("error", "stream is not an audio stream").endObject();
+        return j.str();
+    }
+    cfg_ = cfg;
+    demux_->selectOnly(cfg.streamIndex);
+    queue_.clear();
+    eof_ = false;
+
+    std::string err;
+    switch (cfg.mode) {
+        case OutputMode::Raw:
+            packetizer_ = std::make_unique<RawPacketizer>(st, cfg.truehdChunk, cfg.dtsCoreOnly);
+            break;
+        case OutputMode::Iec61937:
+            packetizer_ = std::make_unique<Iec61937Packetizer>(st, cfg.dtsCoreOnly ? 0 : cfg.dtshdRate);
+            break;
+        case OutputMode::Pcm: {
+            int ch = cfg.pcmChannels;
+            if (ch <= 0) {
+                const AudioProbe* p = demux_->probe(cfg.streamIndex);
+                ch = (p && p->decodedChannels > 0) ? p->decodedChannels : st->codecpar->ch_layout.nb_channels;
+            }
+            packetizer_ = std::make_unique<PcmPacketizer>(st, ch, cfg.pcmFloat);
+            break;
+        }
+    }
+    if (!packetizer_->init(err)) {
+        packetizer_.reset();
+        setError(err);
+        j.kv("ok", false).kv("error", err).endObject();
+        return j.str();
+    }
+    dtshdFallbackBase_ = nlog::g_dtshdCoreFallbacks.load();
+    j.kv("ok", true);
+    j.kv("codec", avcodec_get_name(st->codecpar->codec_id));
+    j.kv("description", packetizer_->describe());
+    if (auto* pcm = dynamic_cast<PcmPacketizer*>(packetizer_.get())) {
+        j.kv("pcmChannels", static_cast<int64_t>(pcm->outChannels()));
+        j.kv("pcmSampleRate", static_cast<int64_t>(pcm->outSampleRate()));
+    }
+    j.endObject();
+    LOGI("configured stream %d (%s): %s", cfg.streamIndex, avcodec_get_name(st->codecpar->codec_id),
+         packetizer_->describe().c_str());
+    return j.str();
+}
+
+int AudioSession::readChunk(uint8_t* dst, int capacity) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!packetizer_) {
+        setError("session not configured");
+        return kReadError;
+    }
+    while (queue_.empty()) {
+        if (eof_) return kReadEof;
+        if (demux_->interrupt().abort.load()) return kReadAborted;
+        int r = demux_->readPacket(pkt_);
+        if (r == AVERROR_EOF) {
+            eof_ = true;
+            packetizer_->drain(queue_);
+            continue;
+        }
+        if (r < 0) {
+            if (demux_->interrupt().abort.load()) return kReadAborted;
+            demuxErrors_++;
+            std::string ioErr = demux_->io()->lastError();
+            setError(ioErr.empty() ? "demux: " + av_err_str(r) : "network: " + ioErr);
+            return kReadError;
+        }
+        packetsIn_++;
+        bytesIn_ += pkt_->size;
+        std::string err;
+        int pr = packetizer_->push(pkt_, queue_, err);
+        av_packet_unref(pkt_);
+        if (pr < 0) {
+            setError(err);
+            return kReadError;
+        }
+        if (!err.empty()) setError(err);  // non-fatal (e.g. counted decode error)
+    }
+    OutputUnit& u = queue_.front();
+    if (static_cast<int>(u.data.size()) > capacity) {
+        setError("output unit of " + std::to_string(u.data.size()) + " bytes exceeds buffer");
+        return kReadNoSpace;
+    }
+    memcpy(dst, u.data.data(), u.data.size());
+    int n = static_cast<int>(u.data.size());
+    if (u.ptsUs >= 0) lastPtsUs_ = u.ptsUs;
+    queue_.pop_front();
+    unitsOut_++;
+    bytesOut_ += n;
+    return n;
+}
+
+bool AudioSession::seekUs(int64_t posUs) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::string err;
+    if (!demux_->seekUs(posUs, err)) {
+        setError(err);
+        return false;
+    }
+    queue_.clear();
+    eof_ = false;
+    if (packetizer_) packetizer_->reset();
+    seeks_++;
+    lastPtsUs_ = -1;
+    return true;
+}
+
+std::string AudioSession::statsJson() const {
+    JsonWriter j;
+    j.beginObject();
+    j.kv("packetsIn", packetsIn_.load());
+    j.kv("bytesIn", bytesIn_.load());
+    j.kv("unitsOut", unitsOut_.load());
+    j.kv("bytesOut", bytesOut_.load());
+    j.kv("demuxErrors", demuxErrors_.load());
+    j.kv("seeks", seeks_.load());
+    j.kv("lastPtsUs", lastPtsUs_.load());
+    j.kv("ioBytesRead", demux_->io()->bytesRead());
+    j.kv("ioReadCalls", demux_->io()->readCalls());
+    j.kv("ioErrors", demux_->io()->ioErrors());
+    j.kv("ioSeeks", demux_->io()->seeks());
+    j.kv("dtshdCoreFallbackFrames", nlog::g_dtshdCoreFallbacks.load() - dtshdFallbackBase_);
+    // Packetizer-specific counters are read without the session mutex; they are
+    // only written on the playback thread and read approximately for display.
+    if (auto* raw = dynamic_cast<RawPacketizer*>(packetizer_.get())) {
+        j.kv("truehdUnitsDroppedBeforeSync", raw->truehdUnitsDroppedBeforeSync());
+    } else if (auto* iec = dynamic_cast<Iec61937Packetizer*>(packetizer_.get())) {
+        j.kv("iecBursts", iec->bursts());
+    } else if (auto* pcm = dynamic_cast<PcmPacketizer*>(packetizer_.get())) {
+        j.kv("pcmDecodeErrors", pcm->decodeErrors());
+        j.kv("pcmInputLayout", pcm->inLayoutSeen());
+        j.kv("pcmPrimingSamplesTrimmed", pcm->trimmedSamples());
+    }
+    j.endObject();
+    return j.str();
+}

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.CinemaEngine" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/cinema_black</item>
+        <item name="android:statusBarColor">@color/cinema_black</item>
+        <item name="android:navigationBarColor">@color/cinema_black</item>
+    </style>
+    <color name="cinema_black">#FF0A0908</color>
+    <color name="cinema_amber">#FFE0A85E</color>
+</resources>

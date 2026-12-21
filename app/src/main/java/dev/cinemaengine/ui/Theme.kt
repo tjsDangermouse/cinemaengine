@@ -1,0 +1,202 @@
+@file:OptIn(ExperimentalTvMaterial3Api::class)
+
+package dev.cinemaengine.ui
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.tv.material3.Border
+import androidx.tv.material3.ClickableSurfaceDefaults
+import androidx.tv.material3.ExperimentalTvMaterial3Api
+import androidx.tv.material3.MaterialTheme
+import androidx.tv.material3.Surface
+import androidx.tv.material3.Text
+import androidx.tv.material3.darkColorScheme
+
+/** Dark home-cinema palette: near-black, warm amber accent. */
+object Palette {
+    val Background = Color(0xFF0A0908)
+    val Panel = Color(0xFF141210)
+    val PanelFocused = Color(0xFF2B241B)
+    val Accent = Color(0xFFE0A85E)
+    val Text = Color(0xFFEDE6DA)
+    val Muted = Color(0xFF9A9184)
+    val Good = Color(0xFF93C47D)
+    val Warn = Color(0xFFE8C15A)
+    val Bad = Color(0xFFE5735C)
+    val Selected = Color(0xFF3A2E1E)
+}
+
+@Composable
+fun CinemaTheme(content: @Composable () -> Unit) {
+    MaterialTheme(
+        colorScheme = darkColorScheme(
+            primary = Palette.Accent,
+            onPrimary = Palette.Background,
+            background = Palette.Background,
+            onBackground = Palette.Text,
+            surface = Palette.Panel,
+            onSurface = Palette.Text,
+            error = Palette.Bad,
+        ),
+    ) {
+        Box(Modifier.fillMaxSize().background(Palette.Background)) { content() }
+    }
+}
+
+/** Large, clearly focus-highlighted control for the Fire TV remote. */
+@Composable
+fun FocusButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    selected: Boolean = false,
+    enabled: Boolean = true,
+    subtitle: String? = null,
+    minWidth: Dp = 0.dp,
+    textColor: Color? = null,
+) {
+    val shape = RoundedCornerShape(8.dp)
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        // Disabled controls are skipped by D-pad navigation instead of trapping focus.
+        modifier = modifier
+            .then(if (minWidth > 0.dp) Modifier.width(minWidth) else Modifier)
+            .focusProperties { canFocus = enabled },
+        shape = ClickableSurfaceDefaults.shape(shape = shape),
+        colors = ClickableSurfaceDefaults.colors(
+            containerColor = if (selected) Palette.Selected else Palette.Panel,
+            contentColor = if (selected) Palette.Accent else Palette.Text,
+            focusedContainerColor = Palette.PanelFocused,
+            focusedContentColor = Palette.Accent,
+            pressedContainerColor = Palette.PanelFocused,
+            pressedContentColor = Palette.Accent,
+            disabledContainerColor = Palette.Panel.copy(alpha = 0.4f),
+            disabledContentColor = Palette.Muted.copy(alpha = 0.6f),
+        ),
+        border = ClickableSurfaceDefaults.border(
+            border = if (selected) Border(BorderStroke(1.dp, Palette.Accent.copy(alpha = 0.6f)), shape = shape) else Border.None,
+            focusedBorder = Border(BorderStroke(3.dp, Palette.Accent), shape = shape),
+        ),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.04f),
+    ) {
+        Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+            Text(
+                text, fontSize = 16.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                maxLines = 2, overflow = TextOverflow.Ellipsis,
+                color = textColor ?: androidx.compose.ui.graphics.Color.Unspecified,
+            )
+            if (subtitle != null) Text(subtitle, fontSize = 12.sp, color = Palette.Muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+@Composable
+fun ScreenTitle(title: String, subtitle: String? = null) {
+    Column(Modifier.padding(bottom = 12.dp)) {
+        Text(title, fontSize = 26.sp, fontWeight = FontWeight.Light, color = Palette.Text)
+        if (subtitle != null) Text(subtitle, fontSize = 13.sp, color = Palette.Muted)
+    }
+}
+
+@Composable
+fun SectionTitle(text: String, modifier: Modifier = Modifier) {
+    Text(text.uppercase(), fontSize = 12.sp, letterSpacing = 1.5.sp, color = Palette.Accent, modifier = modifier.padding(top = 14.dp, bottom = 6.dp))
+}
+
+@Composable
+fun KeyValue(label: String, value: String, valueColor: Color = Palette.Text, mono: Boolean = false) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.Top) {
+        Text(label, fontSize = 13.sp, color = Palette.Muted, modifier = Modifier.width(150.dp))
+        Text(value, fontSize = 13.sp, color = valueColor, fontFamily = if (mono) FontFamily.Monospace else FontFamily.Default)
+    }
+}
+
+@Composable
+fun Note(text: String, color: Color = Palette.Muted) {
+    Text(text, fontSize = 12.sp, color = color, modifier = Modifier.padding(vertical = 2.dp))
+}
+
+/** Single-line text entry that shows a clear focus border; Fire OS shows its on-screen keyboard. */
+@Composable
+fun TvTextField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    focusRequester: androidx.compose.ui.focus.FocusRequester,
+    keyboardType: androidx.compose.ui.text.input.KeyboardType,
+    onSubmit: () -> Unit,
+    placeholder: String = "",
+) {
+    var focused by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+    val shape = RoundedCornerShape(8.dp)
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .background(Palette.Panel, shape)
+            .border(BorderStroke(if (focused) 3.dp else 1.dp, if (focused) Palette.Accent else Palette.Muted), shape)
+            .padding(14.dp),
+    ) {
+        if (value.isEmpty() && placeholder.isNotEmpty()) Text(placeholder, fontSize = 18.sp, color = Palette.Muted)
+        androidx.compose.foundation.text.BasicTextField(
+            value = value,
+            onValueChange = onValueChange,
+            singleLine = true,
+            textStyle = androidx.compose.ui.text.TextStyle(color = Palette.Text, fontSize = 18.sp),
+            cursorBrush = androidx.compose.ui.graphics.SolidColor(Palette.Accent),
+            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                keyboardType = keyboardType, imeAction = androidx.compose.ui.text.input.ImeAction.Go,
+            ),
+            keyboardActions = androidx.compose.foundation.text.KeyboardActions(onGo = { onSubmit() }),
+            modifier = Modifier
+                .fillMaxWidth()
+                .focusRequester(focusRequester)
+                .onFocusChanged { focused = it.isFocused },
+        )
+    }
+}
+
+/**
+ * Gives [requester] focus once the screen is laid out. A plain requestFocus() in the first
+ * composition can run before the target is attached, which leaves nothing focused and the
+ * remote unable to move. Waits a frame and retries briefly.
+ */
+@Composable
+fun InitialFocus(requester: androidx.compose.ui.focus.FocusRequester, vararg keys: Any?) {
+    androidx.compose.runtime.LaunchedEffect(*keys) {
+        repeat(10) {
+            androidx.compose.runtime.withFrameNanos { }
+            if (runCatching { requester.requestFocus() }.isSuccess) {
+                // One more frame, then confirm by requesting again (cheap, idempotent).
+                androidx.compose.runtime.withFrameNanos { }
+                runCatching { requester.requestFocus() }
+                return@LaunchedEffect
+            }
+            kotlinx.coroutines.delay(50)
+        }
+    }
+}

@@ -1,0 +1,95 @@
+package dev.cinemaengine
+
+import dev.cinemaengine.engine.video.DecoderCandidate
+import dev.cinemaengine.engine.video.VideoConfig
+import dev.cinemaengine.engine.video.VideoPlanner
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class VideoPlannerTest {
+    // The Fire TV Stick 4K Plus decoders as VideoCapabilityProbe reported them (non-secure ones).
+    private val fireTv = listOf(
+        DecoderCandidate("OMX.MTK.VIDEO.DECODER.AVC", "video/avc", true, false, setOf(8)),
+        DecoderCandidate("OMX.MTK.VIDEO.DECODER.HEVC", "video/hevc", true, false, setOf(1, 2, 4096)),
+        DecoderCandidate("OMX.MTK.VIDEO.DECODER.HEVC.secure", "video/hevc", true, true, setOf(1, 2)),
+        DecoderCandidate("OMX.MTK.VIDEO.DECODER.DVHE.STN", "video/dolby-vision", true, false, setOf(VideoPlanner.DV_PROFILE_DVHE_STN)),
+        DecoderCandidate("OMX.MTK.VIDEO.DECODER.DVHE.STH", "video/dolby-vision", true, false, setOf(VideoPlanner.DV_PROFILE_DVHE_ST)),
+        DecoderCandidate("c2.android.hevc.decoder", "video/hevc", false, false, setOf(1)),
+    )
+
+    private fun cfg(
+        mime: String = "video/hevc", dv: Int? = null, compat: Int = 1, trc: Int = VideoConfig.AVCOL_TRC_SMPTE2084,
+        mastering: VideoConfig.Mastering? = VideoConfig.Mastering(0.708, 0.292, 0.170, 0.797, 0.131, 0.046, 0.3127, 0.329, 1000.0, 0.0001),
+    ) = VideoConfig(
+        stream = 0, mime = mime, codec = if (mime == "video/avc") "h264" else "hevc", width = 3840, height = 2160, frameRate = 23.976,
+        csd = ByteArray(0), colorPrimaries = VideoConfig.AVCOL_PRI_BT2020, colorTransfer = trc, colorRange = 1,
+        mastering = mastering, maxCll = 1000, maxFall = 400, dvProfile = dv, dvLevel = 6, dvElPresent = dv == 7, dvBlCompatibilityId = compat,
+    )
+
+    private fun ok(r: VideoPlanner.Result) = (r as VideoPlanner.Result.Ok).plan
+
+    @Test fun dolbyVisionProfile8UsesTheDolbyVisionDecoder() {
+        val p = ok(VideoPlanner.plan(cfg(dv = 8), fireTv))
+        assertEquals("OMX.MTK.VIDEO.DECODER.DVHE.STH", p.decoderName)
+        assertEquals("video/dolby-vision", p.mime)
+        assertEquals(VideoPlanner.DV_PROFILE_DVHE_ST, p.dvProfileConstant)
+        assertEquals(0x20, p.dvLevelConstant)  // level 6 = DolbyVisionLevelUhd24
+        assertEquals("Dolby Vision P8", p.outputLabel)
+    }
+
+    @Test fun dolbyVisionProfile5UsesTheStnDecoder() {
+        val p = ok(VideoPlanner.plan(cfg(dv = 5, compat = 0), fireTv))
+        assertEquals("OMX.MTK.VIDEO.DECODER.DVHE.STN", p.decoderName)
+    }
+
+    @Test fun profile7PlaysTheHdr10BaseLayerAndSaysSo() {
+        val p = ok(VideoPlanner.plan(cfg(dv = 7, compat = 6), fireTv))
+        assertEquals("OMX.MTK.VIDEO.DECODER.HEVC", p.decoderName)
+        assertEquals("video/hevc", p.mime)
+        assertNull(p.dvProfileConstant)
+        assertTrue(p.outputLabel.startsWith("HDR10"))
+        assertTrue(p.notes.single().contains("P7"))
+    }
+
+    @Test fun profile5WithoutDecoderIsRefusedNotShownInWrongColours() {
+        val noDv = fireTv.filter { it.mime != "video/dolby-vision" }
+        assertTrue(VideoPlanner.plan(cfg(dv = 5, compat = 0), noDv) is VideoPlanner.Result.Error)
+    }
+
+    @Test fun neverUsesSoftwareOrSecureDecoders() {
+        val p = ok(VideoPlanner.plan(cfg(), fireTv))
+        assertEquals("OMX.MTK.VIDEO.DECODER.HEVC", p.decoderName)
+        assertTrue(VideoPlanner.plan(cfg(), fireTv.filter { !it.hardware || it.secure }) is VideoPlanner.Result.Error)
+    }
+
+    @Test fun labels() {
+        assertEquals("HDR10", ok(VideoPlanner.plan(cfg(), fireTv)).outputLabel)
+        assertEquals("SDR", ok(VideoPlanner.plan(cfg(mime = "video/avc", trc = 1, mastering = null), fireTv)).outputLabel)
+    }
+
+    @Test fun hdrStaticInfoLayout() {
+        val b = VideoPlanner.hdrStaticInfo(cfg())!!
+        assertEquals(25, b.size)
+        fun u16(i: Int) = (b[i].toInt() and 0xFF) or ((b[i + 1].toInt() and 0xFF) shl 8)
+        assertEquals(0, b[0].toInt())
+        assertEquals(35400, u16(1))   // R x 0.708
+        assertEquals(15635, u16(13))  // white x 0.3127
+        assertEquals(1000, u16(17))   // max luminance cd/m2
+        assertEquals(1, u16(19))      // min luminance 0.0001 cd/m2
+        assertEquals(1000, u16(21))   // MaxCLL
+        assertEquals(400, u16(23))    // MaxFALL
+    }
+
+    @Test fun avcCsdIsSplitIntoSpsAndPps() {
+        val sps = byteArrayOf(0, 0, 0, 1, 0x67, 1, 2, 3)
+        val pps = byteArrayOf(0, 0, 0, 1, 0x68, 4, 5)
+        val parts = VideoPlanner.splitCsd("video/avc", sps + pps)
+        assertEquals(2, parts.size)
+        assertArrayEquals(sps, parts[0])
+        assertArrayEquals(pps, parts[1])
+        assertEquals(1, VideoPlanner.splitCsd("video/hevc", sps + pps).size)
+    }
+}

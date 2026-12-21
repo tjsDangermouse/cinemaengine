@@ -1,6 +1,7 @@
 package dev.cinemaengine.ui
 
 import android.app.Application
+import android.view.Surface
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import dev.cinemaengine.engine.audio.AudioCapabilityProbe
@@ -17,7 +18,11 @@ import dev.cinemaengine.engine.demux.FfmpegDemuxEngine
 import dev.cinemaengine.engine.audio.Verdict
 import dev.cinemaengine.engine.diagnostics.DiagnosticsLog
 import dev.cinemaengine.engine.video.VideoCapabilityProbe
+import dev.cinemaengine.engine.video.VideoConfig
+import dev.cinemaengine.engine.video.VideoEngine
 import dev.cinemaengine.engine.video.VideoPacketDrain
+import dev.cinemaengine.engine.video.VideoPlan
+import dev.cinemaengine.engine.video.VideoPlanner
 import dev.cinemaengine.engine.diagnostics.FailureCategory
 import dev.cinemaengine.engine.diagnostics.PlaybackFailure
 import dev.cinemaengine.engine.diagnostics.Redact
@@ -59,6 +64,7 @@ sealed interface Screen {
     data object UrlEntry : Screen
     data object Tracks : Screen
     data object Dashboard : Screen
+    data object Player : Screen
     data object Capabilities : Screen
     data object Results : Screen
     data object Log : Screen
@@ -99,6 +105,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val receiver: StateFlow<ReceiverFormat?> = _receiver
 
     private var engine: AudioEngine? = null
+    private var videoEngine: VideoEngine? = null
+    private val _videoStats = MutableStateFlow<VideoEngine.Stats?>(null)
+    val videoStats: StateFlow<VideoEngine.Stats?> = _videoStats
+    /** The video being played on the Player screen: native config + decoder plan. */
+    private val _playerVideo = MutableStateFlow<Pair<VideoConfig, VideoPlan>?>(null)
+    val playerVideo: StateFlow<Pair<VideoConfig, VideoPlan>?> = _playerVideo
+    private val _playerError = MutableStateFlow<String?>(null)
+    val playerError: StateFlow<String?> = _playerError
     private var videoDrain: VideoPacketDrain? = null
     private val _videoDrainStats = MutableStateFlow<VideoPacketDrain.Stats?>(null)
     /** Phase 2 step 2: video packets demuxed alongside audio (not yet decoded). Null = no video stream. */
@@ -112,7 +126,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val videoCapabilities: StateFlow<VideoCapabilityProbe.Report?> = _videoCapabilities
 
     /** Optional automation from the launch intent: select stream, mode, and start once opened. */
-    data class AutoStart(val streamIndex: Int?, val mode: OutputMode?, val start: Boolean, val dump: Boolean = false)
+    data class AutoStart(val streamIndex: Int?, val mode: OutputMode?, val start: Boolean, val dump: Boolean = false, val play: Boolean = false)
     private var pendingAuto: AutoStart? = null
     fun setAutoStart(a: AutoStart?) {
         pendingAuto = a
@@ -189,6 +203,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             var tick = 0
             while (true) {
                 videoDrain?.let { _videoDrainStats.value = it.stats.value }
+                videoEngine?.let { _videoStats.value = it.stats.value }
                 engine?.let { e ->
                     e.poll()
                     _status.value = e.status.value
@@ -231,6 +246,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         val prev = backStack.removeLastOrNull() ?: return false
         if (_screen.value == Screen.Dashboard) stop()
+        if (_screen.value == Screen.Player) stopPlayer()
         _screen.value = prev
         return true
     }
@@ -403,13 +419,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val a = pendingAuto ?: return
         pendingAuto = null
         val stream = s.info.audio.firstOrNull { it.index == a.streamIndex } ?: s.info.audio.firstOrNull { it.isDefault } ?: s.info.audio.firstOrNull() ?: return
-        DiagnosticsLog.i("app", "Auto-select from launch intent", mapOf("stream" to stream.index, "mode" to a.mode?.name, "start" to a.start))
+        DiagnosticsLog.i("app", "Auto-select from launch intent", mapOf("stream" to stream.index, "mode" to a.mode?.name, "start" to a.start, "play" to a.play))
+        if (a.play) {
+            playFilm(stream.takeIf { a.streamIndex != null })
+            return
+        }
         selectTrack(stream)
         a.mode?.let { _mode.value = it }
         if (a.dump) dumpOutput() else if (a.start) start()
     }
 
     fun closeSession() {
+        stopPlayer()
         videoDrain?.stop()
         videoDrain = null
         _videoDrainStats.value = null
@@ -589,12 +610,108 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun seekBy(deltaUs: Long) {
         val e = engine ?: return
         val pos = e.status.value.positionUs.takeIf { it >= 0 } ?: e.status.value.lastWrittenPtsUs.coerceAtLeast(0)
-        viewModelScope.launch(Dispatchers.IO) { e.seekTo(pos + deltaUs) }
+        seekTo(e, pos + deltaUs)
     }
 
     fun restartFromBeginning() {
         val e = engine ?: return
-        viewModelScope.launch(Dispatchers.IO) { e.seekTo(0) }
+        seekTo(e, 0)
+    }
+
+    private fun seekTo(e: AudioEngine, posUs: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val v = videoEngine
+            v?.flush()  // nothing decoded before the seek may be shown after it
+            e.seekTo(posUs.coerceAtLeast(0))
+            v?.start()
+        }
+    }
+
+    // ------------------------------------------------------------------ player (Phase 2 step 3)
+
+    /** Plays the film full screen: the given (or default) audio track in Mode D, and the main video stream. */
+    fun playFilm(audio: AudioStreamInfo? = null) {
+        val s = _session.value ?: return
+        val a = audio ?: s.info.audio.firstOrNull { it.isDefault } ?: s.info.audio.firstOrNull() ?: return
+        stop()
+        videoDrain?.stop()
+        videoDrain = null
+        _videoDrainStats.value = null
+        _selected.value = a
+        _mode.value = OutputMode.D_AUTO
+        _options.value = OutputOptions()
+        _receiver.value = null
+        _playerError.value = null
+        _playerVideo.value = null
+        navigate(Screen.Player)  // playback starts when the Player screen's surface exists
+    }
+
+    /** Called by the Player screen's SurfaceView: a surface to start on, or null when it's gone. */
+    fun onVideoSurface(surface: Surface?) {
+        if (surface == null) {
+            stopPlayer()
+            return
+        }
+        if (_screen.value != Screen.Player) return
+        val s = _session.value ?: return
+        val stream = _selected.value ?: return
+        viewModelScope.launch(Dispatchers.IO) { startPlayer(s, stream, surface) }
+    }
+
+    @Synchronized
+    private fun startPlayer(s: EngineSession, stream: AudioStreamInfo, surface: Surface) {
+        stopPlayer()
+        _playerError.value = null
+        fun error(msg: String) {
+            DiagnosticsLog.e("player", msg)
+            _playerError.value = msg
+        }
+        val audioPlan = when (val r = OutputPlanner.plan(stream, OutputMode.D_AUTO, _options.value)) {
+            is OutputPlanner.Result.Ok -> r.plan
+            is OutputPlanner.Result.Error -> return error("Audio: ${r.failure}")
+        }
+        val v = s.info.video.firstOrNull()
+        var ve: VideoEngine? = null
+        if (v != null) {
+            val json = NativeBridge.selectVideo(s.handle, v.index)
+            if (!JSONObject(json).optBoolean("ok")) return error("Video: ${JSONObject(json).optString("error")}")
+            val config = VideoConfig.parse(json)
+            val plan = when (val p = VideoPlanner.plan(config, VideoEngine.decoderCandidates())) {
+                is VideoPlanner.Result.Ok -> p.plan
+                is VideoPlanner.Result.Error -> return error("Video: ${p.message}")
+            }
+            _playerVideo.value = config to plan
+            ve = VideoEngine(s, config, plan, surface) { engine?.clockUs() ?: -1 }
+            if (!ve.prepare()) {
+                val f = ve.stats.value.failure
+                ve.release()
+                return error("Video: ${f ?: "decoder could not be started"}")
+            }
+        } else {
+            NativeBridge.selectVideo(s.handle, -1)
+        }
+        val e = engine ?: AudioEngine(s).also { engine = it }
+        if (!e.prepare(audioPlan, stream.index)) {
+            ve?.release()
+            return error("Audio: ${e.status.value.failure ?: "output could not be started"}")
+        }
+        e.start()
+        ve?.start()
+        videoEngine = ve
+        _status.value = e.status.value
+        DiagnosticsLog.i(
+            "player", "Playing",
+            mapOf("audio" to "${stream.codecKey.label} via ${audioPlan.mode.label}", "video" to (_playerVideo.value?.second?.outputLabel ?: "none")),
+        )
+    }
+
+    @Synchronized
+    fun stopPlayer() {
+        videoEngine?.release()
+        videoEngine = null
+        _videoStats.value = null
+        engine?.stop()
+        engine?.let { _status.value = it.status.value }
     }
 
     // ------------------------------------------------------------------ results

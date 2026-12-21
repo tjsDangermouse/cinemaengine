@@ -43,8 +43,9 @@ public:
     DemuxEngine& demux() { return *demux_; }
     std::string configure(const SessionConfig& cfg);  // JSON {ok, error?, output...}
     int readChunk(uint8_t* dst, int capacity);
-    // Selects the video stream whose packets readVideoPacket() returns (-1 = none).
-    bool selectVideo(int streamIndex, std::string& err);
+    // Selects the video stream whose packets readVideoPacket() returns (-1 = none) and prepares
+    // the bitstream conversion MediaCodec needs. Returns JSON {ok, error?, mime, csd, hdr, dv...}.
+    std::string selectVideo(int streamIndex);
     int readVideoPacket(uint8_t* dst, int capacity, int timeoutMs);
     VideoPacketInfo lastVideoPacket() const;
     int64_t lastPtsUs() const { return lastPtsUs_.load(); }
@@ -59,6 +60,10 @@ private:
     std::unique_ptr<DemuxEngine> demux_;
     std::unique_ptr<PacketReader> reader_;
     AVPacket* videoPkt_ = nullptr;
+    AVBSFContext* videoBsf_ = nullptr;  // h264/hevc_mp4toannexb: length-prefixed (MKV/MP4) -> Annex-B
+    bool videoBsfDrained_ = true;       // the BSF has no more output for the last input
+    int64_t videoSerialSeen_ = -1;
+    int fetchVideoLocked(int timeoutMs);
     mutable std::mutex videoMutex_;
     VideoPacketInfo lastVideo_;
     std::atomic<int64_t> videoPacketsOut_{0};

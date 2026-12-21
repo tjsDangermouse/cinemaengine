@@ -116,11 +116,7 @@ JNIEXPORT jint JNICALL FN(readChunk)(JNIEnv* env, jobject, jlong h, jobject buff
 }
 
 JNIEXPORT jstring JNICALL FN(selectVideo)(JNIEnv* env, jobject, jlong h, jint streamIndex) {
-    std::string err;
-    bool ok = fromHandle(h)->selectVideo(streamIndex, err);
-    JsonWriter j;
-    j.beginObject().kv("ok", ok).kv("error", err).endObject();
-    return toJ(env, j.str());
+    return toJ(env, fromHandle(h)->selectVideo(streamIndex));
 }
 
 JNIEXPORT jint JNICALL FN(readVideoPacket)(JNIEnv* env, jobject, jlong h, jobject buffer, jint timeoutMs) {

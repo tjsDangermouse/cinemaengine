@@ -50,12 +50,22 @@ fun TracksScreen(vm: AppViewModel) {
 
     Row(Modifier.fillMaxSize().padding(horizontal = 48.dp, vertical = 32.dp), horizontalArrangement = Arrangement.spacedBy(32.dp)) {
         Column(Modifier.width(400.dp).verticalScroll(rememberScrollState())) {
-            ScreenTitle(vm.sourceName, "Select an audio track to test")
+            ScreenTitle(vm.sourceName)
+            val default = info.audio.firstOrNull { it.isDefault } ?: info.audio.firstOrNull()
+            if (default != null) {
+                FocusButton(
+                    "Play film",
+                    { vm.playFilm(default) },
+                    Modifier.fillMaxWidth().padding(vertical = 4.dp).focusRequester(first),
+                    subtitle = "Full screen, audio: ${default.label} (Mode D)",
+                )
+            }
+            SectionTitle("Audio test bench (audio only, choose a method)")
             info.audio.forEachIndexed { i, a ->
                 FocusButton(
                     a.label,
                     { vm.selectTrack(a) },
-                    Modifier.fillMaxWidth().padding(vertical = 4.dp).then(if (i == 0) Modifier.focusRequester(first) else Modifier),
+                    Modifier.fillMaxWidth().padding(vertical = 4.dp).then(if (i == 0 && default == null) Modifier.focusRequester(first) else Modifier),
                     subtitle = buildString {
                         append(a.profileName.ifEmpty { a.codecLongName })
                         if (a.bitrateBps > 0) append("  ·  ${a.bitrateBps / 1000} kb/s")
@@ -74,7 +84,7 @@ fun TracksScreen(vm: AppViewModel) {
             KeyValue("Subtitle tracks", info.subtitleCount.toString())
             KeyValue("Attachments (ignored)", info.attachmentCount.toString())
             info.video.forEach { v ->
-                SectionTitle("Video #${v.index} (read alongside audio; picture comes in step 3)")
+                SectionTitle("Video #${v.index}")
                 KeyValue("Codec", "${v.codec} ${v.profileName}")
                 KeyValue("Resolution", "${v.width}x${v.height} @ ${"%.3f".format(v.frameRate)} fps")
                 KeyValue("Pixel format", v.pixelFormat.ifEmpty { "determined by the decoder (step 3)" })

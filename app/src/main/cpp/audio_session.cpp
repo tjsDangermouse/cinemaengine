@@ -17,6 +17,7 @@ AudioSession::AudioSession(std::unique_ptr<DemuxEngine> demux, JavaVM* vm) : dem
 
 AudioSession::~AudioSession() {
     reader_.reset();  // joins the reader thread before the demuxer goes away
+    av_bsf_free(&videoBsf_);
     av_packet_free(&pkt_);
     av_packet_free(&videoPkt_);
 }
@@ -182,43 +183,189 @@ std::string AudioSession::statsJson() const {
     return j.str();
 }
 
-bool AudioSession::selectVideo(int streamIndex, std::string& err) {
+std::string AudioSession::selectVideo(int streamIndex) {
     std::lock_guard<std::mutex> lock(mutex_);  // excludes audio reads and seeks during the change
+    std::lock_guard<std::mutex> vlock(videoMutex_);
+    JsonWriter j;
+    j.beginObject();
+    auto fail = [&](const std::string& e) {
+        setError(e);
+        j.kv("ok", false).kv("error", e).endObject();
+        return j.str();
+    };
+    av_bsf_free(&videoBsf_);
+    av_packet_unref(videoPkt_);
+    AVStream* st = nullptr;
     if (streamIndex >= 0) {
-        AVStream* st = demux_->stream(streamIndex);
+        st = demux_->stream(streamIndex);
         if (!st || st->codecpar->codec_type != AVMEDIA_TYPE_VIDEO) {
-            err = "stream " + std::to_string(streamIndex) + " is not a video stream";
-            return false;
+            return fail("stream " + std::to_string(streamIndex) + " is not a video stream");
         }
     }
-    return reader_->select(reader_->audioIndex(), streamIndex, err);
+    std::string err;
+    if (!reader_->select(reader_->audioIndex(), streamIndex, err)) return fail(err);
+    if (!st) {
+        j.kv("ok", true).endObject();
+        return j.str();
+    }
+
+    const AVCodecParameters* par = st->codecpar;
+    const char* mime = nullptr;
+    const char* bsfName = nullptr;
+    switch (par->codec_id) {
+        case AV_CODEC_ID_H264: mime = "video/avc"; bsfName = "h264_mp4toannexb"; break;
+        case AV_CODEC_ID_HEVC: mime = "video/hevc"; bsfName = "hevc_mp4toannexb"; break;
+        default:
+            return fail(std::string("video codec ") + avcodec_get_name(par->codec_id) +
+                        " is not supported yet (H.264 and HEVC only)");
+    }
+    const AVBitStreamFilter* f = av_bsf_get_by_name(bsfName);
+    if (!f) return fail(std::string(bsfName) + " is not compiled into FFmpeg; rebuild with build_ffmpeg.sh");
+    int r = av_bsf_alloc(f, &videoBsf_);
+    if (r >= 0) r = avcodec_parameters_copy(videoBsf_->par_in, par);
+    if (r >= 0) {
+        videoBsf_->time_base_in = st->time_base;
+        r = av_bsf_init(videoBsf_);
+    }
+    if (r < 0) {
+        av_bsf_free(&videoBsf_);
+        return fail(std::string(bsfName) + " init failed: " + av_err_str(r));
+    }
+    videoBsfDrained_ = true;
+
+    j.kv("ok", true);
+    j.kv("stream", streamIndex);
+    j.kv("mime", mime);
+    j.kv("codec", avcodec_get_name(par->codec_id));
+    j.kv("profile", par->profile);
+    j.kv("level", par->level);
+    j.kv("width", par->width);
+    j.kv("height", par->height);
+    AVRational fr = st->avg_frame_rate.num ? st->avg_frame_rate : st->r_frame_rate;
+    j.kv("frameRate", fr.den ? av_q2d(fr) : 0.0);
+    // Parameter sets after conversion (Annex-B), for csd-0/csd-1.
+    const AVCodecParameters* out = videoBsf_->par_out;
+    std::string hex;
+    static const char* digits = "0123456789abcdef";
+    for (int i = 0; i < out->extradata_size; i++) {
+        hex += digits[out->extradata[i] >> 4];
+        hex += digits[out->extradata[i] & 15];
+    }
+    j.kv("csdHex", hex);
+    j.kv("colorPrimaries", static_cast<int>(par->color_primaries));
+    j.kv("colorTransfer", static_cast<int>(par->color_trc));
+    j.kv("colorSpace", static_cast<int>(par->color_space));
+    j.kv("colorRange", static_cast<int>(par->color_range));
+    const AVPacketSideData* md = av_packet_side_data_get(par->coded_side_data, par->nb_coded_side_data,
+                                                         AV_PKT_DATA_MASTERING_DISPLAY_METADATA);
+    if (md) {
+        auto* m = reinterpret_cast<const AVMasteringDisplayMetadata*>(md->data);
+        if (m->has_primaries && m->has_luminance) {
+            j.beginObjectIn("mastering");
+            const char* names[3] = {"r", "g", "b"};
+            for (int c = 0; c < 3; c++) {
+                j.kv((std::string(names[c]) + "x").c_str(), av_q2d(m->display_primaries[c][0]));
+                j.kv((std::string(names[c]) + "y").c_str(), av_q2d(m->display_primaries[c][1]));
+            }
+            j.kv("wx", av_q2d(m->white_point[0]));
+            j.kv("wy", av_q2d(m->white_point[1]));
+            j.kv("maxLum", av_q2d(m->max_luminance));
+            j.kv("minLum", av_q2d(m->min_luminance));
+            j.endObject();
+        }
+    }
+    const AVPacketSideData* cl = av_packet_side_data_get(par->coded_side_data, par->nb_coded_side_data,
+                                                         AV_PKT_DATA_CONTENT_LIGHT_LEVEL);
+    if (cl) {
+        auto* c = reinterpret_cast<const AVContentLightMetadata*>(cl->data);
+        j.kv("maxCll", static_cast<int64_t>(c->MaxCLL));
+        j.kv("maxFall", static_cast<int64_t>(c->MaxFALL));
+    }
+    const AVPacketSideData* dv = av_packet_side_data_get(par->coded_side_data, par->nb_coded_side_data,
+                                                         AV_PKT_DATA_DOVI_CONF);
+    if (dv && dv->size >= sizeof(AVDOVIDecoderConfigurationRecord)) {
+        auto* cfg = reinterpret_cast<const AVDOVIDecoderConfigurationRecord*>(dv->data);
+        j.beginObjectIn("dolbyVision");
+        j.kv("profile", static_cast<int>(cfg->dv_profile));
+        j.kv("level", static_cast<int>(cfg->dv_level));
+        j.kv("rpuPresent", cfg->rpu_present_flag != 0);
+        j.kv("elPresent", cfg->el_present_flag != 0);
+        j.kv("blPresent", cfg->bl_present_flag != 0);
+        j.kv("blCompatibilityId", static_cast<int>(cfg->dv_bl_signal_compatibility_id));
+        j.endObject();
+    }
+    j.endObject();
+    LOGI("video stream %d: %s %dx%d via %s", streamIndex, mime, par->width, par->height, bsfName);
+    return j.str();
 }
 
-int AudioSession::readVideoPacket(uint8_t* dst, int capacity, int timeoutMs) {
-    std::lock_guard<std::mutex> lock(videoMutex_);
-    int vi = reader_->videoIndex();
-    if (vi < 0) {
-        setError("no video stream selected");
-        return kReadError;
-    }
-    // A packet that didn't fit last time is still held; offer it again.
-    if (videoPkt_->size == 0 && !videoPkt_->data) {
+// Pulls the next converted packet into videoPkt_. Called with videoMutex_ held.
+int AudioSession::fetchVideoLocked(int timeoutMs) {
+    while (true) {
+        if (!videoBsfDrained_) {
+            int r = av_bsf_receive_packet(videoBsf_, videoPkt_);
+            if (r == 0) return 0;
+            videoBsfDrained_ = true;
+            if (r != AVERROR(EAGAIN)) {
+                if (r == AVERROR_EOF) return kReadEof;
+                setError("video bitstream conversion failed: " + av_err_str(r));
+                return kReadError;
+            }
+        }
+        int vi = reader_->videoIndex();
         int r = reader_->take(vi, videoPkt_, timeoutMs);
-        if (r == AVERROR_EOF) return kReadEof;
+        if (r == AVERROR_EOF) {
+            av_bsf_send_packet(videoBsf_, nullptr);  // flush
+            videoBsfDrained_ = false;
+            int rr = av_bsf_receive_packet(videoBsf_, videoPkt_);
+            videoBsfDrained_ = true;
+            return rr == 0 ? 0 : kReadEof;
+        }
         if (r == PacketReader::kTimeout) return kReadWouldBlock;
         if (r == PacketReader::kAborted) return kReadAborted;
         if (r < 0) {
             setError(reader_->lastError());
             return kReadError;
         }
+        int sr = av_bsf_send_packet(videoBsf_, videoPkt_);
+        av_packet_unref(videoPkt_);
+        if (sr < 0) {
+            setError("video bitstream conversion rejected a packet: " + av_err_str(sr));
+            return kReadError;
+        }
+        videoBsfDrained_ = false;
+    }
+}
+
+int AudioSession::readVideoPacket(uint8_t* dst, int capacity, int timeoutMs) {
+    std::lock_guard<std::mutex> lock(videoMutex_);
+    if (reader_->videoIndex() < 0 || !videoBsf_) {
+        setError("no video stream selected");
+        return kReadError;
+    }
+    // After a seek the converter must not hold packets from before it.
+    int64_t serial = seeks_.load();
+    if (serial != videoSerialSeen_) {
+        if (videoSerialSeen_ >= 0) {
+            av_bsf_flush(videoBsf_);
+            av_packet_unref(videoPkt_);
+            videoBsfDrained_ = true;
+        }
+        videoSerialSeen_ = serial;
+    }
+    // A packet that didn't fit last time is still held; offer it again.
+    if (!videoPkt_->data) {
+        int r = fetchVideoLocked(timeoutMs);
+        if (r != 0) return r;
     }
     if (videoPkt_->size > capacity) {
         setError("video packet of " + std::to_string(videoPkt_->size) + " bytes exceeds buffer of " +
                  std::to_string(capacity));
         return kReadNoSpace;
     }
-    AVStream* st = demux_->stream(videoPkt_->stream_index);
-    auto us = [&](int64_t ts) { return ts == AV_NOPTS_VALUE ? int64_t(-1) : av_rescale_q(ts, st->time_base, AV_TIME_BASE_Q); };
+    AVStream* st = demux_->stream(reader_->videoIndex());
+    AVRational tb = videoBsf_->time_base_out.num ? videoBsf_->time_base_out : st->time_base;
+    auto us = [&](int64_t ts) { return ts == AV_NOPTS_VALUE ? int64_t(-1) : av_rescale_q(ts, tb, AV_TIME_BASE_Q); };
     memcpy(dst, videoPkt_->data, videoPkt_->size);
     int n = videoPkt_->size;
     lastVideo_ = VideoPacketInfo{us(videoPkt_->pts), us(videoPkt_->dts), (videoPkt_->flags & AV_PKT_FLAG_KEY) != 0};

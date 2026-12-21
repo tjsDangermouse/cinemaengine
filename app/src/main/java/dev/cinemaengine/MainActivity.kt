@@ -25,6 +25,7 @@ import dev.cinemaengine.ui.Screen
 import dev.cinemaengine.ui.screens.AddServerScreen
 import dev.cinemaengine.ui.screens.CapabilitiesScreen
 import dev.cinemaengine.ui.screens.DashboardScreen
+import dev.cinemaengine.ui.screens.PlayerScreen
 import dev.cinemaengine.ui.screens.HomeScreen
 import dev.cinemaengine.ui.screens.LibraryScreen
 import dev.cinemaengine.ui.screens.LogScreen
@@ -55,6 +56,8 @@ class MainActivity : ComponentActivity() {
      *   ... --ei stream 1 --es mode B --ez autostart true
      * or write the selected mode's output to /sdcard/Download/CinemaEngine/dumps/ instead of playing it:
      *   ... --es mode B --ez dump true
+     * or play the film full screen (video + the default or given audio track, Mode D):
+     *   ... --ez play true
      */
     private fun handleLaunchIntent(intent: Intent?) {
         val url = intent?.getStringExtra("url")
@@ -62,7 +65,8 @@ class MainActivity : ComponentActivity() {
         val stream = intent?.takeIf { it.hasExtra("stream") }?.getIntExtra("stream", -1)
         val autostart = intent?.getBooleanExtra("autostart", false) ?: false
         val dump = intent?.getBooleanExtra("dump", false) ?: false
-        vm.setAutoStart(if (mode != null || stream != null || autostart || dump) AppViewModel.AutoStart(stream, mode, autostart, dump) else null)
+        val play = intent?.getBooleanExtra("play", false) ?: false
+        vm.setAutoStart(if (mode != null || stream != null || autostart || dump || play) AppViewModel.AutoStart(stream, mode, autostart, dump, play) else null)
         if (!url.isNullOrBlank()) {
             DiagnosticsLog.i("app", "Opening URL from launch intent")
             vm.openUrl(url)
@@ -82,6 +86,10 @@ class MainActivity : ComponentActivity() {
 
         BackHandler(enabled = screen != Screen.Home) { vm.back() }
 
+        if (screen == Screen.Player) {
+            PlayerScreen(vm)  // full screen, no header
+            return
+        }
         // The logo header stays fixed on every screen; each screen scrolls in the space below it.
         Column(Modifier.fillMaxSize()) {
             AppHeader()
@@ -93,6 +101,7 @@ class MainActivity : ComponentActivity() {
                     Screen.UrlEntry -> UrlScreen(vm)
                     Screen.Tracks -> TracksScreen(vm)
                     Screen.Dashboard -> DashboardScreen(vm)
+                    Screen.Player -> Unit
                     Screen.Capabilities -> CapabilitiesScreen(vm)
                     Screen.Results -> ResultsScreen(vm)
                     Screen.Log -> LogScreen(vm)

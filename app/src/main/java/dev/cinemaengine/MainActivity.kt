@@ -7,12 +7,18 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import dev.cinemaengine.engine.audio.AudioEngine
 import dev.cinemaengine.engine.audio.OutputMode
 import dev.cinemaengine.engine.diagnostics.DiagnosticsLog
+import dev.cinemaengine.ui.AppHeader
 import dev.cinemaengine.ui.AppViewModel
 import dev.cinemaengine.ui.CinemaTheme
 import dev.cinemaengine.ui.Screen
@@ -76,16 +82,22 @@ class MainActivity : ComponentActivity() {
 
         BackHandler(enabled = screen != Screen.Home) { vm.back() }
 
-        when (screen) {
-            Screen.Home -> HomeScreen(vm)
-            Screen.AddServer -> AddServerScreen(vm)
-            Screen.Library -> LibraryScreen(vm)
-            Screen.UrlEntry -> UrlScreen(vm)
-            Screen.Tracks -> TracksScreen(vm)
-            Screen.Dashboard -> DashboardScreen(vm)
-            Screen.Capabilities -> CapabilitiesScreen(vm)
-            Screen.Results -> ResultsScreen(vm)
-            Screen.Log -> LogScreen(vm)
+        // The logo header stays fixed on every screen; each screen scrolls in the space below it.
+        Column(Modifier.fillMaxSize()) {
+            AppHeader()
+            Box(Modifier.fillMaxWidth().weight(1f)) {
+                when (screen) {
+                    Screen.Home -> HomeScreen(vm)
+                    Screen.AddServer -> AddServerScreen(vm)
+                    Screen.Library -> LibraryScreen(vm)
+                    Screen.UrlEntry -> UrlScreen(vm)
+                    Screen.Tracks -> TracksScreen(vm)
+                    Screen.Dashboard -> DashboardScreen(vm)
+                    Screen.Capabilities -> CapabilitiesScreen(vm)
+                    Screen.Results -> ResultsScreen(vm)
+                    Screen.Log -> LogScreen(vm)
+                }
+            }
         }
     }
 }

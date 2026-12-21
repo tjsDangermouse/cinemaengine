@@ -130,6 +130,19 @@ fun FocusButton(
     }
 }
 
+/** Fixed app header shown above every screen: the logo and the current phase. */
+@Composable
+fun AppHeader() {
+    Column(Modifier.fillMaxWidth().padding(start = 48.dp, end = 48.dp, top = 24.dp)) {
+        androidx.compose.foundation.Image(
+            androidx.compose.ui.res.painterResource(dev.cinemaengine.R.drawable.logo),
+            contentDescription = "CinemaEngine",
+            modifier = Modifier.width(220.dp).padding(bottom = 4.dp),
+        )
+        Text("Phase 1: audio passthrough validation over the network", fontSize = 13.sp, color = Palette.Muted)
+    }
+}
+
 @Composable
 fun ScreenTitle(title: String, subtitle: String? = null) {
     Column(Modifier.padding(bottom = 12.dp)) {

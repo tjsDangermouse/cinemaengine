@@ -30,7 +30,6 @@ import dev.cinemaengine.ui.FocusButton
 import dev.cinemaengine.ui.Note
 import dev.cinemaengine.ui.Palette
 import dev.cinemaengine.ui.Screen
-import dev.cinemaengine.ui.ScreenTitle
 import dev.cinemaengine.ui.SectionTitle
 import kotlinx.coroutines.delay
 
@@ -59,7 +58,6 @@ fun HomeScreen(vm: AppViewModel) {
 
     Row(Modifier.fillMaxSize().padding(horizontal = 48.dp, vertical = 32.dp), horizontalArrangement = Arrangement.spacedBy(40.dp)) {
         Column(Modifier.width(380.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            ScreenTitle("CinemaEngine", "Phase 1: audio passthrough validation over the network")
             SectionTitle("Media servers (DLNA)")
             if (servers.isEmpty()) {
                 FocusButton(

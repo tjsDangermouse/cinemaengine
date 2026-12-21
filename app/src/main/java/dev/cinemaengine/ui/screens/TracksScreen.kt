@@ -74,10 +74,10 @@ fun TracksScreen(vm: AppViewModel) {
             KeyValue("Subtitle tracks", info.subtitleCount.toString())
             KeyValue("Attachments (ignored)", info.attachmentCount.toString())
             info.video.forEach { v ->
-                SectionTitle("Video #${v.index} (not played in Phase 1)")
+                SectionTitle("Video #${v.index} (read alongside audio; picture comes in step 3)")
                 KeyValue("Codec", "${v.codec} ${v.profileName}")
                 KeyValue("Resolution", "${v.width}x${v.height} @ ${"%.3f".format(v.frameRate)} fps")
-                KeyValue("Pixel format", v.pixelFormat.ifEmpty { "determined in Phase 2 (MediaCodec)" })
+                KeyValue("Pixel format", v.pixelFormat.ifEmpty { "determined by the decoder (step 3)" })
                 KeyValue("HDR", v.hdrLabel)
             }
             info.audio.firstOrNull { it.probeError.isNotEmpty() }?.let {

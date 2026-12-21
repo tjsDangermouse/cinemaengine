@@ -62,7 +62,7 @@ fun NetworkPanel(vm: AppViewModel) {
     val keepingUp = needed <= 0 || net.recentBps >= needed * 1.1 || status.state != AudioEngine.State.PLAYING
     KeyValue("Throughput (last 1 s)", mbps(net.recentBps), if (keepingUp) Palette.Text else Palette.Warn)
     KeyValue("Throughput (average)", mbps(net.averageBps))
-    if (needed > 0) KeyValue("File bitrate (all streams)", mbps(needed) + "  (Phase 1 reads the whole file, video included)")
+    if (needed > 0) KeyValue("File bitrate (all streams)", mbps(needed) + "  (the whole file is read, video included)")
     KeyValue("Read stalls (>1 s)", "${s.stalls}, longest ${s.longestReadMs} ms", if (s.stalls > 0) Palette.Warn else Palette.Text)
     KeyValue("Downloaded", "%.1f MB".format(s.bytesRead / 1e6))
     if (status.positionUs >= 0 && status.lastWrittenPtsUs >= 0) {

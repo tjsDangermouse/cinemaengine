@@ -139,7 +139,10 @@ fun AppHeader() {
             contentDescription = "CinemaEngine",
             modifier = Modifier.width(220.dp).padding(bottom = 4.dp),
         )
-        Text("Phase 1: audio passthrough validation over the network", fontSize = 13.sp, color = Palette.Muted)
+        Text(
+            "Phase 2 (video), step 2 of 6: audio and video read together; no picture yet  ·  v${dev.cinemaengine.BuildConfig.VERSION_NAME}",
+            fontSize = 13.sp, color = Palette.Muted,
+        )
     }
 }
 

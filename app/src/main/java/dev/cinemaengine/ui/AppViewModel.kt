@@ -17,6 +17,7 @@ import dev.cinemaengine.engine.demux.FfmpegDemuxEngine
 import dev.cinemaengine.engine.audio.Verdict
 import dev.cinemaengine.engine.diagnostics.DiagnosticsLog
 import dev.cinemaengine.engine.video.VideoCapabilityProbe
+import dev.cinemaengine.engine.video.VideoPacketDrain
 import dev.cinemaengine.engine.diagnostics.FailureCategory
 import dev.cinemaengine.engine.diagnostics.PlaybackFailure
 import dev.cinemaengine.engine.diagnostics.Redact
@@ -98,6 +99,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val receiver: StateFlow<ReceiverFormat?> = _receiver
 
     private var engine: AudioEngine? = null
+    private var videoDrain: VideoPacketDrain? = null
+    private val _videoDrainStats = MutableStateFlow<VideoPacketDrain.Stats?>(null)
+    /** Phase 2 step 2: video packets demuxed alongside audio (not yet decoded). Null = no video stream. */
+    val videoDrainStats: StateFlow<VideoPacketDrain.Stats?> = _videoDrainStats
     private val _status = MutableStateFlow(AudioEngine.Status())
     val status: StateFlow<AudioEngine.Status> = _status
 
@@ -183,6 +188,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             var tick = 0
             while (true) {
+                videoDrain?.let { _videoDrainStats.value = it.stats.value }
                 engine?.let { e ->
                     e.poll()
                     _status.value = e.status.value
@@ -404,6 +410,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun closeSession() {
+        videoDrain?.stop()
+        videoDrain = null
+        _videoDrainStats.value = null
         engine?.release()
         engine = null
         _status.value = AudioEngine.Status()
@@ -467,11 +476,43 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
             is OutputPlanner.Result.Ok -> viewModelScope.launch {
                 val e = engine ?: AudioEngine(s).also { engine = it }
+                withContext(Dispatchers.IO) { selectVideoStream(s) }
                 val ok = withContext(Dispatchers.IO) { e.prepare(r.plan, stream.index) }
-                if (ok) e.start()
+                if (ok) {
+                    e.start()
+                    videoDrain?.start()
+                }
                 _status.value = e.status.value
             }
         }
+    }
+
+    /**
+     * Demuxes the film's main video stream alongside the audio (Phase 2 step 2). Packets are taken
+     * in time with the audio clock by [VideoPacketDrain] and not yet decoded.
+     */
+    private fun selectVideoStream(s: EngineSession) {
+        val v = s.info.video.firstOrNull() ?: return
+        val res = JSONObject(NativeBridge.selectVideo(s.handle, v.index))
+        if (!res.optBoolean("ok")) {
+            DiagnosticsLog.e("video", "Could not select video stream ${v.index}: ${res.optString("error")}")
+            return
+        }
+        if (videoDrain == null) {
+            val e = engine
+            videoDrain = VideoPacketDrain(s) { e?.clockUs() ?: -1 }
+            DiagnosticsLog.i(
+                "video", "Video stream ${v.index} demuxed alongside audio (not decoded yet)",
+                mapOf("codec" to v.codec, "size" to "${v.width}x${v.height}", "fps" to v.frameRate, "hdr" to v.hdrLabel),
+            )
+        }
+    }
+
+    private fun deselectVideoStream(s: EngineSession) {
+        videoDrain?.stop()
+        videoDrain = null
+        _videoDrainStats.value = null
+        NativeBridge.selectVideo(s.handle, -1)
     }
 
     /**
@@ -491,6 +532,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         viewModelScope.launch(Dispatchers.IO) {
+            deselectVideoStream(s)  // a dump reads audio only, as fast as the network allows
             val cfg = JSONObject(NativeBridge.configure(s.handle, stream.index, plan.mode.nativeMode, plan.options.truehdChunk, plan.options.dtsCoreOnly, plan.dtshdRate, plan.channelCount, plan.options.pcmFloat))
             if (!cfg.optBoolean("ok")) {
                 _message.value = "Dump configure failed: ${cfg.optString("error")}"
@@ -503,11 +545,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             var units = 0L
             var total = 0L
             var result = 0
+            var stalls = 0
             try {
                 out.outputStream().buffered().use { os ->
                     while (true) {
                         buf.clear()
                         result = NativeBridge.readChunk(s.handle, buf)
+                        if (result == NativeBridge.READ_WOULD_BLOCK) {
+                            if (++stalls > 240) break  // 60 s without data
+                            continue
+                        }
+                        stalls = 0
                         if (result <= 0) break
                         buf.get(bytes, 0, result)
                         os.write(bytes, 0, result)

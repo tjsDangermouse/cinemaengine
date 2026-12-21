@@ -9,6 +9,8 @@ object NativeBridge {
     const val READ_ERROR = -2
     const val READ_ABORTED = -3
     const val READ_NO_SPACE = -4
+    /** Nothing arrived within the wait (network or read-ahead empty); the caller tracks how long. */
+    const val READ_WOULD_BLOCK = -5
 
     const val MODE_RAW = 0
     const val MODE_IEC61937 = 1
@@ -43,6 +45,13 @@ object NativeBridge {
     /** Fills [dst] (direct buffer) with exactly one output unit; returns its size or a READ_* code. */
     external fun readChunk(handle: Long, dst: ByteBuffer): Int
     external fun lastChunkPtsUs(handle: Long): Long
+
+    /** Selects the video stream to demux alongside audio (-1 = none). Returns JSON {ok, error}. */
+    external fun selectVideo(handle: Long, streamIndex: Int): String
+    /** Copies the next video packet into [dst]; returns its size or a READ_* code. Waits up to [timeoutMs]. */
+    external fun readVideoPacket(handle: Long, dst: ByteBuffer, timeoutMs: Int): Int
+    /** Fills [out] with ptsUs, dtsUs and keyframe (1/0) of the last packet from [readVideoPacket]. */
+    external fun lastVideoPacket(handle: Long, out: LongArray)
     external fun lastError(handle: Long): String
     external fun seek(handle: Long, positionUs: Long): Boolean
     external fun stats(handle: Long): String

@@ -27,6 +27,9 @@ import java.util.concurrent.atomic.AtomicLong
  * exactly what Android accepted. It never claims HDMI output; only the receiver can confirm that.
  */
 class AudioEngine(private val session: EngineSession) {
+    companion object {
+        const val STARVATION_LIMIT_MS = 30_000L
+    }
 
     enum class State { IDLE, STARTING, PLAYING, PAUSED, STOPPED, ENDED, FAILED }
 
@@ -49,6 +52,9 @@ class AudioEngine(private val session: EngineSession) {
         val routedDevice: String = "",
         val routingChanges: Int = 0,
         val failure: PlaybackFailure? = null,
+        /** How long the audio thread has currently been waiting for packets (0 = has data). */
+        val starvedMs: Long = 0,
+        val longestStarvationMs: Long = 0,
         val nativeStats: JSONObject? = null,
         val playingSinceMs: Long = 0,
     )
@@ -64,6 +70,8 @@ class AudioEngine(private val session: EngineSession) {
     private val unitsWritten = AtomicLong()
     private val writeErrors = AtomicLong()
     private val zeroWrites = AtomicLong()
+    @Volatile private var starvedSinceMs = 0L
+    @Volatile private var longestStarvationMs = 0L
     private var routingChanges = 0
     private val mainHandler = Handler(Looper.getMainLooper())
     private val routingListener = AudioRouting.OnRoutingChangedListener { router ->
@@ -90,6 +98,7 @@ class AudioEngine(private val session: EngineSession) {
     fun prepare(plan: OutputPlan, streamIndex: Int): Boolean {
         release()
         bytesWritten.set(0); unitsWritten.set(0); writeErrors.set(0); zeroWrites.set(0); routingChanges = 0
+        starvedSinceMs = 0L; longestStarvationMs = 0L
         update { Status(state = State.STARTING, plan = plan) }
         DiagnosticsLog.i(
             "audio", "Preparing output",
@@ -262,6 +271,10 @@ class AudioEngine(private val session: EngineSession) {
         clock = null
     }
 
+    /** Audio clock in µs while playing, else -1. Safe from any thread; drives video pacing. */
+    fun clockUs(): Long =
+        if (_status.value.state == State.PLAYING) clock?.positionUs() ?: -1 else -1
+
     /** Called periodically by the UI to refresh counters. */
     fun poll() {
         val t = track ?: return
@@ -280,6 +293,8 @@ class AudioEngine(private val session: EngineSession) {
                 clockSource = c?.source ?: "",
                 headPosition = c?.lastHeadPosition ?: 0,
                 nativeStats = stats,
+                starvedMs = starvedSinceMs.let { s -> if (s == 0L) 0 else System.currentTimeMillis() - s },
+                longestStarvationMs = longestStarvationMs,
             )
         }
     }
@@ -319,6 +334,25 @@ class AudioEngine(private val session: EngineSession) {
                     running = false
                     return
                 }
+                n == NativeBridge.READ_WOULD_BLOCK -> {
+                    // Read-ahead is empty: the network is behind. Bounded wait, reported on the dashboard.
+                    val now = System.currentTimeMillis()
+                    if (starvedSinceMs == 0L) starvedSinceMs = now
+                    val waited = now - starvedSinceMs
+                    longestStarvationMs = maxOf(longestStarvationMs, waited)
+                    if (waited > STARVATION_LIMIT_MS) {
+                        running = false
+                        runCatching { t.pause(); t.flush() }
+                        val reader = runCatching { JSONObject(NativeBridge.stats(session.handle)).optJSONObject("reader") }.getOrNull()
+                        fail(
+                            FailureCategory.BUFFER_STARVATION,
+                            "No audio data for ${waited / 1000} s: waiting for the network " +
+                                "(reader ${reader?.optString("state") ?: "?"}, longest read ${reader?.optLong("longestReadMs") ?: -1} ms)",
+                        )
+                        return
+                    }
+                    continue
+                }
                 n < 0 -> {
                     val err = NativeBridge.lastError(session.handle)
                     val cat = when {
@@ -333,6 +367,10 @@ class AudioEngine(private val session: EngineSession) {
                     return
                 }
                 n == 0 -> continue
+            }
+            if (starvedSinceMs != 0L) {
+                DiagnosticsLog.w("audio", "Audio waited for network data", mapOf("ms" to System.currentTimeMillis() - starvedSinceMs))
+                starvedSinceMs = 0L
             }
             if (firstUnit) {
                 clock?.anchorPtsUs = NativeBridge.lastChunkPtsUs(session.handle).coerceAtLeast(0)

@@ -7,6 +7,7 @@
 
 #include "audio_packetizers.h"
 #include "demux_engine.h"
+#include "packet_reader.h"
 
 enum class OutputMode : int { Raw = 0, Iec61937 = 1, Pcm = 2 };
 
@@ -21,27 +22,47 @@ struct SessionConfig {
 };
 
 // Read results returned to Kotlin.
-enum ReadResult : int { kReadEof = -1, kReadError = -2, kReadAborted = -3, kReadNoSpace = -4 };
+// kReadWouldBlock: nothing arrived within the wait; the caller tracks how long it has been starved.
+enum ReadResult : int { kReadEof = -1, kReadError = -2, kReadAborted = -3, kReadNoSpace = -4, kReadWouldBlock = -5 };
 
-// One opened media source + one configured audio output strategy.
-// Kotlin drives it from a single playback thread: readChunk() returns one complete unit.
+// The video packet most recently returned by readVideoPacket().
+struct VideoPacketInfo {
+    int64_t ptsUs = -1;
+    int64_t dtsUs = -1;
+    bool keyframe = false;
+};
+
+// One opened media source + one configured audio output strategy, plus (optionally) the
+// selected video stream's packets. A PacketReader thread does all network reads; the audio
+// playback thread calls readChunk() and the video thread calls readVideoPacket().
 class AudioSession {
 public:
-    explicit AudioSession(std::unique_ptr<DemuxEngine> demux);
+    AudioSession(std::unique_ptr<DemuxEngine> demux, JavaVM* vm);
+    ~AudioSession();
 
     DemuxEngine& demux() { return *demux_; }
     std::string configure(const SessionConfig& cfg);  // JSON {ok, error?, output...}
     int readChunk(uint8_t* dst, int capacity);
+    // Selects the video stream whose packets readVideoPacket() returns (-1 = none).
+    bool selectVideo(int streamIndex, std::string& err);
+    int readVideoPacket(uint8_t* dst, int capacity, int timeoutMs);
+    VideoPacketInfo lastVideoPacket() const;
     int64_t lastPtsUs() const { return lastPtsUs_.load(); }
     bool seekUs(int64_t posUs);
     std::string lastError() const;
     std::string statsJson() const;
-    void abort() { demux_->interrupt().abort = true; }
+    void abort() { reader_->abort(); }
 
 private:
     void setError(const std::string& e);
 
     std::unique_ptr<DemuxEngine> demux_;
+    std::unique_ptr<PacketReader> reader_;
+    AVPacket* videoPkt_ = nullptr;
+    mutable std::mutex videoMutex_;
+    VideoPacketInfo lastVideo_;
+    std::atomic<int64_t> videoPacketsOut_{0};
+    std::atomic<int64_t> videoBytesOut_{0};
     std::unique_ptr<AudioPacketizer> packetizer_;
     SessionConfig cfg_;
     std::deque<OutputUnit> queue_;

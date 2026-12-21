@@ -19,6 +19,7 @@ add_library(cinemaengine SHARED
     demux_engine.cpp
     audio_packetizers.cpp
     audio_session.cpp
+    packet_reader.cpp
     json_writer.cpp
 )
 

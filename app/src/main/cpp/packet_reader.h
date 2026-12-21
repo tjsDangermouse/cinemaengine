@@ -1,0 +1,103 @@
+#pragma once
+#include <jni.h>
+
+#include <condition_variable>
+#include <deque>
+#include <mutex>
+#include <string>
+#include <thread>
+
+#include "demux_engine.h"
+
+// One reader thread per session. It owns av_read_frame once started and sorts packets of the
+// selected audio and video streams into two queues; every other stream is discarded by FFmpeg.
+//
+// Bounds: the reader pauses when both queues together hold kSoftLimitBytes, unless a selected
+// stream's queue is empty (then it keeps reading, so a large interleave can never block the other
+// stream), up to kHardLimitBytes, which is reported as an error rather than growing further.
+class PacketReader {
+public:
+    static constexpr int64_t kSoftLimitBytes = 48LL * 1024 * 1024;
+    static constexpr int64_t kHardLimitBytes = 160LL * 1024 * 1024;
+
+    // take() results besides 0 (packet delivered) and AVERROR_EOF.
+    static constexpr int kTimeout = -1000;  // nothing arrived within the wait
+    static constexpr int kAborted = -1001;
+    static constexpr int kFailed = -1002;   // reader error; see lastError()
+
+    PacketReader(DemuxEngine& demux, JavaVM* vm);
+    ~PacketReader();
+
+    // Sets the streams to deliver (-1 = none). If the selection changes after packets were
+    // delivered, reading restarts at the last delivered position so nothing is skipped.
+    // Returns false (with err) if the reader could not be stopped or the reposition failed.
+    bool select(int audioIndex, int videoIndex, std::string& err);
+    int audioIndex() const { return audio_; }
+    int videoIndex() const { return video_; }
+
+    // Waits up to timeoutMs for the next packet of streamIndex (which must be selected).
+    int take(int streamIndex, AVPacket* out, int timeoutMs);
+
+    // Stops the thread, seeks, clears both queues and restarts.
+    bool seekUs(int64_t posUs, std::string& err);
+
+    void abort();
+    std::string lastError() const;
+    std::string statsJson() const;
+
+private:
+    struct Queue {
+        std::deque<AVPacket*> packets;
+        int64_t bytes = 0;
+        int64_t delivered = 0;
+        int64_t lastDeliveredPtsUs = -1;
+        int64_t firstPts() const;  // stream time base, for buffered-duration stats
+        int64_t lastPts() const;
+        void clear();
+    };
+
+    void start();  // with mutex_ held
+    bool stop(int timeoutMs, std::string& err);  // false if the thread is stuck in a read
+    void endReposition();
+    void run();
+    bool wantMoreLocked() const;
+    Queue* queueFor(int streamIndex);
+    const Queue* queueFor(int streamIndex) const;
+    int64_t ptsUs(const AVPacket* p) const;
+    void clearLocked();
+    void applyDiscard();
+
+    DemuxEngine& demux_;
+    JavaVM* vm_;
+    int audio_ = -1;
+    int video_ = -1;
+
+    mutable std::mutex mutex_;
+    std::condition_variable dataCv_;   // consumers wait for packets
+    std::condition_variable spaceCv_;  // reader waits for room / stop
+    std::thread thread_;
+    bool running_ = false;  // thread started and not yet joined
+    bool exited_ = true;    // thread function returned
+    bool stopRequested_ = false;
+    bool eof_ = false;
+    bool aborted_ = false;
+    bool repositioning_ = false;  // select()/seekUs() own the demuxer; take() waits, nothing restarts
+    std::string error_;
+
+    Queue audioQ_;
+    Queue videoQ_;
+    // After a reposition, packets at or before these times were already delivered and are skipped.
+    int64_t skipAudioUntilUs_ = -1;
+    int64_t skipVideoUntilUs_ = -1;
+
+    // Stats
+    std::string state_ = "idle";
+    int64_t packetsRead_ = 0;
+    int64_t bytesRead_ = 0;
+    int64_t discardedPackets_ = 0;
+    int64_t peakBytes_ = 0;
+    int64_t overSoftLimitReads_ = 0;
+    int64_t longestReadUs_ = 0;
+    int64_t consumerTimeouts_ = 0;
+    int64_t restarts_ = 0;
+};

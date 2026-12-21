@@ -81,7 +81,7 @@ JNIEXPORT jlong JNICALL FN(openSession)(JNIEnv* env, jobject, jobject source, ji
         LOGE("open failed [%s]: %s", failureName(failure), err.c_str());
         return 0;
     }
-    auto* s = new AudioSession(std::move(demux));
+    auto* s = new AudioSession(std::move(demux), g_vm);
     return static_cast<jlong>(reinterpret_cast<intptr_t>(s));
 }
 
@@ -113,6 +113,28 @@ JNIEXPORT jint JNICALL FN(readChunk)(JNIEnv* env, jobject, jlong h, jobject buff
     jlong cap = env->GetDirectBufferCapacity(buffer);
     if (!dst || cap <= 0) return kReadError;
     return fromHandle(h)->readChunk(dst, static_cast<int>(cap));
+}
+
+JNIEXPORT jstring JNICALL FN(selectVideo)(JNIEnv* env, jobject, jlong h, jint streamIndex) {
+    std::string err;
+    bool ok = fromHandle(h)->selectVideo(streamIndex, err);
+    JsonWriter j;
+    j.beginObject().kv("ok", ok).kv("error", err).endObject();
+    return toJ(env, j.str());
+}
+
+JNIEXPORT jint JNICALL FN(readVideoPacket)(JNIEnv* env, jobject, jlong h, jobject buffer, jint timeoutMs) {
+    auto* dst = static_cast<uint8_t*>(env->GetDirectBufferAddress(buffer));
+    jlong cap = env->GetDirectBufferCapacity(buffer);
+    if (!dst || cap <= 0) return kReadError;
+    return fromHandle(h)->readVideoPacket(dst, static_cast<int>(cap), timeoutMs);
+}
+
+// [ptsUs, dtsUs, keyframe(0/1)] of the packet readVideoPacket() last returned.
+JNIEXPORT void JNICALL FN(lastVideoPacket)(JNIEnv* env, jobject, jlong h, jlongArray out) {
+    VideoPacketInfo v = fromHandle(h)->lastVideoPacket();
+    jlong vals[3] = {v.ptsUs, v.dtsUs, v.keyframe ? 1 : 0};
+    env->SetLongArrayRegion(out, 0, 3, vals);
 }
 
 JNIEXPORT jlong JNICALL FN(lastChunkPtsUs)(JNIEnv*, jobject, jlong h) { return fromHandle(h)->lastPtsUs(); }

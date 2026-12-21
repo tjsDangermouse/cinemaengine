@@ -5,8 +5,20 @@
 #include "json_writer.h"
 #include "native_log.h"
 
-AudioSession::AudioSession(std::unique_ptr<DemuxEngine> demux) : demux_(std::move(demux)) {
+namespace {
+constexpr int kAudioWaitMs = 250;
+}
+
+AudioSession::AudioSession(std::unique_ptr<DemuxEngine> demux, JavaVM* vm) : demux_(std::move(demux)) {
+    reader_ = std::make_unique<PacketReader>(*demux_, vm);
     pkt_ = av_packet_alloc();
+    videoPkt_ = av_packet_alloc();
+}
+
+AudioSession::~AudioSession() {
+    reader_.reset();  // joins the reader thread before the demuxer goes away
+    av_packet_free(&pkt_);
+    av_packet_free(&videoPkt_);
 }
 
 void AudioSession::setError(const std::string& e) {
@@ -28,8 +40,13 @@ std::string AudioSession::configure(const SessionConfig& cfg) {
         j.kv("ok", false).kv("error", "stream is not an audio stream").endObject();
         return j.str();
     }
+    std::string selErr;
+    if (!reader_->select(cfg.streamIndex, reader_->videoIndex(), selErr)) {
+        setError(selErr);
+        j.kv("ok", false).kv("error", selErr).endObject();
+        return j.str();
+    }
     cfg_ = cfg;
-    demux_->selectOnly(cfg.streamIndex);
     queue_.clear();
     eof_ = false;
 
@@ -79,18 +96,17 @@ int AudioSession::readChunk(uint8_t* dst, int capacity) {
     }
     while (queue_.empty()) {
         if (eof_) return kReadEof;
-        if (demux_->interrupt().abort.load()) return kReadAborted;
-        int r = demux_->readPacket(pkt_);
+        int r = reader_->take(cfg_.streamIndex, pkt_, kAudioWaitMs);
         if (r == AVERROR_EOF) {
             eof_ = true;
             packetizer_->drain(queue_);
             continue;
         }
+        if (r == PacketReader::kTimeout) return kReadWouldBlock;
+        if (r == PacketReader::kAborted) return kReadAborted;
         if (r < 0) {
-            if (demux_->interrupt().abort.load()) return kReadAborted;
             demuxErrors_++;
-            std::string ioErr = demux_->io()->lastError();
-            setError(ioErr.empty() ? "demux: " + av_err_str(r) : "network: " + ioErr);
+            setError(reader_->lastError());  // "network: ..." or "demux: ..."
             return kReadError;
         }
         packetsIn_++;
@@ -121,7 +137,7 @@ int AudioSession::readChunk(uint8_t* dst, int capacity) {
 bool AudioSession::seekUs(int64_t posUs) {
     std::lock_guard<std::mutex> lock(mutex_);
     std::string err;
-    if (!demux_->seekUs(posUs, err)) {
+    if (!reader_->seekUs(posUs, err)) {
         setError(err);
         return false;
     }
@@ -148,6 +164,9 @@ std::string AudioSession::statsJson() const {
     j.kv("ioErrors", demux_->io()->ioErrors());
     j.kv("ioSeeks", demux_->io()->seeks());
     j.kv("dtshdCoreFallbackFrames", nlog::g_dtshdCoreFallbacks.load() - dtshdFallbackBase_);
+    j.kv("videoPacketsOut", videoPacketsOut_.load());
+    j.kv("videoBytesOut", videoBytesOut_.load());
+    j.kvRaw("reader", reader_->statsJson());
     // Packetizer-specific counters are read without the session mutex; they are
     // only written on the playback thread and read approximately for display.
     if (auto* raw = dynamic_cast<RawPacketizer*>(packetizer_.get())) {
@@ -161,4 +180,55 @@ std::string AudioSession::statsJson() const {
     }
     j.endObject();
     return j.str();
+}
+
+bool AudioSession::selectVideo(int streamIndex, std::string& err) {
+    std::lock_guard<std::mutex> lock(mutex_);  // excludes audio reads and seeks during the change
+    if (streamIndex >= 0) {
+        AVStream* st = demux_->stream(streamIndex);
+        if (!st || st->codecpar->codec_type != AVMEDIA_TYPE_VIDEO) {
+            err = "stream " + std::to_string(streamIndex) + " is not a video stream";
+            return false;
+        }
+    }
+    return reader_->select(reader_->audioIndex(), streamIndex, err);
+}
+
+int AudioSession::readVideoPacket(uint8_t* dst, int capacity, int timeoutMs) {
+    std::lock_guard<std::mutex> lock(videoMutex_);
+    int vi = reader_->videoIndex();
+    if (vi < 0) {
+        setError("no video stream selected");
+        return kReadError;
+    }
+    // A packet that didn't fit last time is still held; offer it again.
+    if (videoPkt_->size == 0 && !videoPkt_->data) {
+        int r = reader_->take(vi, videoPkt_, timeoutMs);
+        if (r == AVERROR_EOF) return kReadEof;
+        if (r == PacketReader::kTimeout) return kReadWouldBlock;
+        if (r == PacketReader::kAborted) return kReadAborted;
+        if (r < 0) {
+            setError(reader_->lastError());
+            return kReadError;
+        }
+    }
+    if (videoPkt_->size > capacity) {
+        setError("video packet of " + std::to_string(videoPkt_->size) + " bytes exceeds buffer of " +
+                 std::to_string(capacity));
+        return kReadNoSpace;
+    }
+    AVStream* st = demux_->stream(videoPkt_->stream_index);
+    auto us = [&](int64_t ts) { return ts == AV_NOPTS_VALUE ? int64_t(-1) : av_rescale_q(ts, st->time_base, AV_TIME_BASE_Q); };
+    memcpy(dst, videoPkt_->data, videoPkt_->size);
+    int n = videoPkt_->size;
+    lastVideo_ = VideoPacketInfo{us(videoPkt_->pts), us(videoPkt_->dts), (videoPkt_->flags & AV_PKT_FLAG_KEY) != 0};
+    av_packet_unref(videoPkt_);
+    videoPacketsOut_++;
+    videoBytesOut_ += n;
+    return n;
+}
+
+VideoPacketInfo AudioSession::lastVideoPacket() const {
+    std::lock_guard<std::mutex> lock(videoMutex_);
+    return lastVideo_;
 }

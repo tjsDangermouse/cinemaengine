@@ -47,10 +47,11 @@ public:
     JavaMediaIO* io() const { return io_.get(); }
     InterruptState& interrupt() { return interrupt_; }
 
-    // Only the selected stream is demuxed; all others are discarded.
-    void selectOnly(int streamIndex);
-    int readPacket(AVPacket* pkt);  // av_read_frame for the selected stream only
-    bool seekUs(int64_t posUs, std::string& err);
+    // Stream selection (AVStream::discard) is managed by PacketReader, the only caller of these
+    // once playback starts.
+    int readAny(AVPacket* pkt);  // av_read_frame; discarded streams never appear
+    // Seeks to posUs (relative to the container start) on refStream's keyframes, backwards.
+    bool seekUs(int64_t posUs, int refStream, std::string& err);
 
     std::string mediaInfoJson() const;
 
@@ -68,5 +69,4 @@ private:
     AVFormatContext* fmt_ = nullptr;
     InterruptState interrupt_;
     std::map<int, AudioProbe> probes_;
-    int selected_ = -1;
 };

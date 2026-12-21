@@ -115,3 +115,10 @@ void JsonWriter::escape(std::string& out, const std::string& s) {
     }
     out += '"';
 }
+
+JsonWriter& JsonWriter::kvRaw(const char* k, const std::string& json) {
+    key(k);
+    out_ += json.empty() ? "null" : json;
+    needComma_ = true;
+    return *this;
+}

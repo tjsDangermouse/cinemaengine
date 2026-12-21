@@ -18,6 +18,7 @@ public:
     JsonWriter& kv(const char* key, double v);
     JsonWriter& kv(const char* key, bool v);
     JsonWriter& kvNull(const char* key);
+    JsonWriter& kvRaw(const char* key, const std::string& json);  // json must be a valid value
 
     const std::string& str() const { return out_; }
 

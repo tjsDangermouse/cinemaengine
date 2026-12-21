@@ -249,31 +249,17 @@ bool DemuxEngine::rewind() {
     return r >= 0;
 }
 
-void DemuxEngine::selectOnly(int streamIndex) {
-    selected_ = streamIndex;
-    for (unsigned i = 0; i < fmt_->nb_streams; i++) {
-        fmt_->streams[i]->discard = (static_cast<int>(i) == streamIndex) ? AVDISCARD_DEFAULT : AVDISCARD_ALL;
-    }
-}
+int DemuxEngine::readAny(AVPacket* pkt) { return av_read_frame(fmt_, pkt); }
 
-int DemuxEngine::readPacket(AVPacket* pkt) {
-    while (true) {
-        int r = av_read_frame(fmt_, pkt);
-        if (r < 0) return r;
-        if (pkt->stream_index == selected_) return 0;
-        av_packet_unref(pkt);
-    }
-}
-
-bool DemuxEngine::seekUs(int64_t posUs, std::string& err) {
-    AVStream* st = stream(selected_);
+bool DemuxEngine::seekUs(int64_t posUs, int refStream, std::string& err) {
+    AVStream* st = stream(refStream);
     if (!st) {
         err = "no stream selected";
         return false;
     }
     int64_t base = fmt_->start_time != AV_NOPTS_VALUE ? fmt_->start_time : 0;
     int64_t ts = av_rescale_q(base + posUs, AV_TIME_BASE_Q, st->time_base);
-    int r = av_seek_frame(fmt_, selected_, ts, AVSEEK_FLAG_BACKWARD);
+    int r = av_seek_frame(fmt_, refStream, ts, AVSEEK_FLAG_BACKWARD);
     if (r < 0) {
         err = "seek failed: " + av_err_str(r);
         return false;

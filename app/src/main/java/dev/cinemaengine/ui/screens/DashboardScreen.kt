@@ -60,6 +60,7 @@ fun DashboardScreen(vm: AppViewModel) {
     val receiver by vm.receiver.collectAsState()
     val records by vm.store.records.collectAsState()
     val log by DiagnosticsLog.recent.collectAsState()
+    val video by vm.videoDrainStats.collectAsState()
     val a = stream ?: return
     val key = a.codecKey
     val modeBReading = remember(records, key) { vm.store.modeBReading(key) }
@@ -206,6 +207,31 @@ fun DashboardScreen(vm: AppViewModel) {
                 if (ns.has("iecBursts")) KeyValue("IEC 61937 bursts", ns.optLong("iecBursts").toString())
                 if (ns.has("pcmDecodeErrors")) KeyValue("PCM decode errors", ns.optLong("pcmDecodeErrors").toString())
                 KeyValue("Source read", "${bytes(ns.optLong("ioBytesRead"))}, ${ns.optLong("ioErrors")} errors", mono = true)
+                ns.optJSONObject("reader")?.let { rd ->
+                    SectionTitle("Read-ahead (one reader for audio and video)")
+                    KeyValue("Reader", rd.optString("state") + rd.optString("error").let { if (it.isEmpty()) "" else ": $it" },
+                        if (rd.optString("error").isNotEmpty()) Palette.Bad else Palette.Text)
+                    KeyValue("Audio queued", "%.1f s, %s".format(rd.optDouble("audioQueuedSec"), bytes(rd.optLong("audioQueuedBytes"))), mono = true)
+                    if (rd.optInt("videoStream", -1) >= 0) {
+                        KeyValue("Video queued", "%.1f s, %s".format(rd.optDouble("videoQueuedSec"), bytes(rd.optLong("videoQueuedBytes"))), mono = true)
+                    }
+                    KeyValue("Peak queued", "${bytes(rd.optLong("peakQueuedBytes"))} of ${bytes(rd.optLong("softLimitBytes"))}", mono = true)
+                    KeyValue("Longest network read", "${rd.optLong("longestReadMs")} ms",
+                        if (rd.optLong("longestReadMs") > 1000) Palette.Warn else Palette.Text)
+                    KeyValue("Audio waited for data", if (status.starvedMs > 0) "now ${status.starvedMs} ms" else "longest ${status.longestStarvationMs} ms",
+                        if (status.starvedMs > 0 || status.longestStarvationMs > 0) Palette.Warn else Palette.Text)
+                }
+            }
+            video?.let { v ->
+                SectionTitle("Video packets (demuxed, not decoded yet)")
+                KeyValue("Packets", "${v.packets} (${v.keyframes} keyframes), ${bytes(v.bytes)}", mono = true)
+                KeyValue("Video bitrate", "%.1f Mb/s".format(v.mbps(System.currentTimeMillis())), mono = true)
+                KeyValue("Behind audio clock", "now ${v.lagMs} ms, worst ${v.maxLagMs} ms",
+                    if (v.maxLagMs > 500) Palette.Warn else Palette.Text)
+                if (v.waitingForDataMs > 0 || v.longestDataWaitMs > 0) {
+                    KeyValue("Waited for data", "now ${v.waitingForDataMs} ms, longest ${v.longestDataWaitMs} ms", Palette.Warn)
+                }
+                v.error?.let { Note("Video packets stopped: $it", Palette.Bad) }
             }
             plan?.notes?.forEach { Note(it, Palette.Warn) }
             status.failure?.let { f ->

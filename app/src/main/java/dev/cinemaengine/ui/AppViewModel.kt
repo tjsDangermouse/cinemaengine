@@ -254,10 +254,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         val prev = backStack.removeLastOrNull() ?: return false
         if (_screen.value == Screen.Dashboard) stop()
-        if (_screen.value == Screen.Player) {
-            stopPlayer()
-            restoreDisplayMode()
-        }
+        // The display keeps the film's rate after Stop (less distracting while testing); the next
+        // film switches it if it needs another rate, and Fire OS restores its own mode when the app closes.
+        if (_screen.value == Screen.Player) stopPlayer()
         _screen.value = prev
         return true
     }
@@ -442,7 +441,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun closeSession() {
         stopPlayer()
-        restoreDisplayMode()
         videoDrain?.stop()
         videoDrain = null
         _videoDrainStats.value = null
@@ -983,6 +981,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     override fun onCleared() {
         closeSession()
+        restoreDisplayMode()
         super.onCleared()
     }
 }

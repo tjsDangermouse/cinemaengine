@@ -809,6 +809,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 is VideoPlanner.Result.Ok -> p.plan
                 is VideoPlanner.Result.Error -> return error("Video: ${p.message}")
             }
+            if (plan.baseLayerOnly && !NativeBridge.setVideoBaseLayerOnly(s.handle, true)) {
+                return error("Video: ${NativeBridge.lastError(s.handle)}")
+            }
             _playerVideo.value = config to plan
             ve = VideoEngine(s, config, plan, surface) { engine?.clockUs() ?: -1 }
             if (!ve.prepare()) {

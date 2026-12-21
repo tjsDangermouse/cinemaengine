@@ -49,6 +49,9 @@ public:
     // the bitstream conversion MediaCodec needs. Returns JSON {ok, error?, mime, csd, hdr, dv...}.
     std::string selectVideo(int streamIndex);
     int readVideoPacket(uint8_t* dst, int capacity, int timeoutMs);
+    // Base layer only: drop Dolby Vision RPU (NAL 62) and enhancement-layer (NAL 63) units, for a
+    // plain HEVC decoder. False if the stream can't be filtered (HEVC not length-prefixed).
+    bool setVideoBaseLayerOnly(bool on);
     VideoPacketInfo lastVideoPacket() const;
     int64_t lastPtsUs() const { return lastPtsUs_.load(); }
     bool lastChunkIsPause() const { return lastIsPause_.load(); }
@@ -71,6 +74,9 @@ private:
     // PPS: black or green picture. 0 = not converting (H.264, or HEVC already in Annex-B).
     int hevcLengthSize_ = 0;
     std::vector<uint8_t> hevcOut_;
+    bool videoBaseLayerOnly_ = false;
+    std::atomic<int64_t> dvNalsDropped_{0};
+    std::atomic<int64_t> dvBytesDropped_{0};
     int convertHevcLocked(AVPacket* pkt);
     bool videoBsfDrained_ = true;       // the BSF has no more output for the last input
     int64_t videoSerialSeen_ = -1;

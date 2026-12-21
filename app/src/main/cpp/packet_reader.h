@@ -17,8 +17,11 @@
 // stream), up to kHardLimitBytes, which is reported as an error rather than growing further.
 class PacketReader {
 public:
-    static constexpr int64_t kSoftLimitBytes = 48LL * 1024 * 1024;
-    static constexpr int64_t kHardLimitBytes = 160LL * 1024 * 1024;
+    // 128 MB is about 16 s of a 63 Mb/s UHD remux: Hunger Games over Wi-Fi had network stalls of
+    // 4.5-6 s, which drained the earlier 48 MB (6 s) and froze playback. About 80 MB more native
+    // memory; the Fire TV Stick 4K Plus had ~500 MB available during playback.
+    static constexpr int64_t kSoftLimitBytes = 128LL * 1024 * 1024;
+    static constexpr int64_t kHardLimitBytes = 224LL * 1024 * 1024;
 
     // take() results besides 0 (packet delivered) and AVERROR_EOF.
     static constexpr int kTimeout = -1000;  // nothing arrived within the wait

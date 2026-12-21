@@ -173,6 +173,8 @@ std::string AudioSession::statsJson() const {
     j.kv("dtshdCoreFallbackFrames", nlog::g_dtshdCoreFallbacks.load() - dtshdFallbackBase_);
     j.kv("videoPacketsOut", videoPacketsOut_.load());
     j.kv("videoBytesOut", videoBytesOut_.load());
+    j.kv("dvNalsDropped", dvNalsDropped_.load());
+    j.kv("dvBytesDropped", dvBytesDropped_.load());
     j.kvRaw("reader", reader_->statsJson());
     // Packetizer-specific counters are read without the session mutex; they are
     // only written on the playback thread and read approximately for display.
@@ -244,6 +246,7 @@ std::string AudioSession::selectVideo(int streamIndex) {
     }
     videoBsfDrained_ = true;
     hevcLengthSize_ = 0;
+    videoBaseLayerOnly_ = false;
     // hvcC (version 1, at least 23 bytes): lengthSizeMinusOne is in byte 21. Annex-B extradata
     // means the packets are Annex-B already and pass through the filter unchanged.
     if (par->codec_id == AV_CODEC_ID_HEVC && par->extradata_size >= 23 && par->extradata[0] == 1) {
@@ -407,6 +410,13 @@ int AudioSession::convertHevcLocked(AVPacket* pkt) {
         for (int i = 0; i < hevcLengthSize_; i++) n = (n << 8) | *p++;
         left -= hevcLengthSize_;
         int t = (p[0] >> 1) & 0x3f;
+        if (videoBaseLayerOnly_ && (t == 62 || t == 63)) {  // Dolby Vision RPU / enhancement layer
+            dvNalsDropped_++;
+            dvBytesDropped_ += n;
+            p += n;
+            left -= static_cast<int>(n);
+            continue;
+        }
         if (!inserted && t >= 16 && t <= 23) {  // IRAP (BLA, IDR, CRA, reserved IRAP)
             for (auto& [key, bytes] : videoParamSets_) append(bytes.data(), bytes.size());  // VPS, SPS, PPS order
             inserted = true;
@@ -428,6 +438,17 @@ int AudioSession::convertHevcLocked(AVPacket* pkt) {
     av_packet_move_ref(pkt, out);
     av_packet_free(&out);
     return 0;
+}
+
+bool AudioSession::setVideoBaseLayerOnly(bool on) {
+    std::lock_guard<std::mutex> vlock(videoMutex_);
+    if (on && hevcLengthSize_ == 0) {
+        setError("cannot separate the Dolby Vision base layer: HEVC stream is not length-prefixed");
+        return false;
+    }
+    videoBaseLayerOnly_ = on;
+    LOGI("video: Dolby Vision RPU/EL units %s", on ? "dropped (base layer only)" : "passed through");
+    return true;
 }
 
 // Pulls the next converted packet into videoPkt_. Called with videoMutex_ held.

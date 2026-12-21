@@ -29,12 +29,32 @@ data class VideoConfig(
         val wx: Double, val wy: Double, val maxLum: Double, val minLum: Double,
     )
 
+    /**
+     * Without colour tags in the container (FFmpeg on the device has no decoders to read the VUI),
+     * a Dolby Vision stream's base-layer compatibility id still says what the base layer is:
+     * 1 and 6 = HDR10 (BT.2020 PQ), 4 = HLG (BT.2020). Container tags, when present, win.
+     */
+    fun withBaseLayerColour(): VideoConfig {
+        if (dvProfile == null || colorTransfer != AVCOL_TRC_UNSPECIFIED) return this
+        val trc = when (dvBlCompatibilityId) {
+            1, 6 -> AVCOL_TRC_SMPTE2084
+            4 -> AVCOL_TRC_ARIB_STD_B67
+            else -> return this
+        }
+        return copy(
+            colorTransfer = trc,
+            colorPrimaries = if (colorPrimaries == AVCOL_PRI_UNSPECIFIED) AVCOL_PRI_BT2020 else colorPrimaries,
+        )
+    }
+
     val isPq: Boolean get() = colorTransfer == AVCOL_TRC_SMPTE2084
     val isHlg: Boolean get() = colorTransfer == AVCOL_TRC_ARIB_STD_B67
 
     companion object {
         // FFmpeg AVColor* values used here.
         const val AVCOL_PRI_BT709 = 1
+        const val AVCOL_PRI_UNSPECIFIED = 2
+        const val AVCOL_TRC_UNSPECIFIED = 2
         const val AVCOL_PRI_BT2020 = 9
         const val AVCOL_TRC_SMPTE2084 = 16
         const val AVCOL_TRC_ARIB_STD_B67 = 18
@@ -70,7 +90,7 @@ data class VideoConfig(
                 dvLevel = dv?.optInt("level") ?: 0,
                 dvElPresent = dv?.optBoolean("elPresent") ?: false,
                 dvBlCompatibilityId = dv?.optInt("blCompatibilityId") ?: -1,
-            )
+            ).withBaseLayerColour()
         }
     }
 }
@@ -94,6 +114,12 @@ data class VideoPlan(
     /** What the TV should receive, e.g. "Dolby Vision P8", "HDR10", "SDR". */
     val outputLabel: String,
     val notes: List<String>,
+    /**
+     * Dolby Vision played on a plain HEVC decoder: the stream's RPU and enhancement-layer NAL units
+     * must be removed first. Left in, the MTK HEVC decoder passes the RPU to the Dolby Vision display
+     * path: the TV switches to Dolby Vision and shows black, UI included (Hunger Games P7 FEL).
+     */
+    val baseLayerOnly: Boolean = false,
 )
 
 object VideoPlanner {
@@ -152,7 +178,7 @@ object VideoPlanner {
             } else {
                 "Dolby Vision P$dv: no decoder for this profile. Playing the base layer without Dolby Vision."
             }
-            return Result.Ok(VideoPlan(base.name, "video/hevc", null, null, "${hdrLabel(c)} (Dolby Vision base layer)", notes))
+            return Result.Ok(VideoPlan(base.name, "video/hevc", null, null, "${hdrLabel(c)} (Dolby Vision base layer)", notes, baseLayerOnly = true))
         }
         val d = firstFor(c.mime) ?: return Result.Error("No hardware decoder for ${c.mime}")
         return Result.Ok(VideoPlan(d.name, c.mime, null, null, hdrLabel(c), notes))

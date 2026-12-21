@@ -54,6 +54,26 @@ class VideoPlannerTest {
         assertTrue(p.notes.single().contains("P7"))
     }
 
+    @Test fun baseLayerPlaybackDropsDolbyVisionUnitsButDolbyVisionPlaybackKeepsThem() {
+        assertTrue(ok(VideoPlanner.plan(cfg(dv = 7, compat = 6), fireTv)).baseLayerOnly)
+        assertTrue(!ok(VideoPlanner.plan(cfg(dv = 8), fireTv)).baseLayerOnly)
+        assertTrue(!ok(VideoPlanner.plan(cfg(), fireTv)).baseLayerOnly)
+    }
+
+    @Test fun untaggedDolbyVisionBaseLayerTakesItsColourFromTheCompatibilityId() {
+        val untagged = cfg(dv = 7, compat = 6, trc = VideoConfig.AVCOL_TRC_UNSPECIFIED, mastering = null)
+            .copy(colorPrimaries = VideoConfig.AVCOL_PRI_UNSPECIFIED)
+        val c = untagged.withBaseLayerColour()
+        assertTrue(c.isPq)
+        assertEquals(VideoConfig.AVCOL_PRI_BT2020, c.colorPrimaries)
+        assertTrue(ok(VideoPlanner.plan(c, fireTv)).outputLabel.startsWith("HDR"))
+        // HLG base layer; and tags in the container are never overridden.
+        assertTrue(cfg(dv = 8, compat = 4, trc = VideoConfig.AVCOL_TRC_UNSPECIFIED).withBaseLayerColour().isHlg)
+        assertEquals(1, cfg(dv = 8, compat = 4, trc = 1).withBaseLayerColour().colorTransfer)
+        // No Dolby Vision: unchanged.
+        assertEquals(VideoConfig.AVCOL_TRC_UNSPECIFIED, cfg(trc = VideoConfig.AVCOL_TRC_UNSPECIFIED).withBaseLayerColour().colorTransfer)
+    }
+
     @Test fun profile5WithoutDecoderIsRefusedNotShownInWrongColours() {
         val noDv = fireTv.filter { it.mime != "video/dolby-vision" }
         assertTrue(VideoPlanner.plan(cfg(dv = 5, compat = 0), noDv) is VideoPlanner.Result.Error)

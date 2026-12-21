@@ -50,6 +50,8 @@ object NativeBridge {
 
     /** Selects the video stream to demux alongside audio (-1 = none). Returns JSON {ok, error}. */
     external fun selectVideo(handle: Long, streamIndex: Int): String
+    /** Drops Dolby Vision RPU and enhancement-layer NAL units from the video packets (base layer only). */
+    external fun setVideoBaseLayerOnly(handle: Long, on: Boolean): Boolean
     /** Copies the next video packet into [dst]; returns its size or a READ_* code. Waits up to [timeoutMs]. */
     external fun readVideoPacket(handle: Long, dst: ByteBuffer, timeoutMs: Int): Int
     /** Fills [out] with ptsUs, dtsUs and keyframe (1/0) of the last packet from [readVideoPacket]. */

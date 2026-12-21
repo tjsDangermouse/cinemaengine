@@ -16,6 +16,7 @@ import dev.cinemaengine.engine.demux.EngineSession
 import dev.cinemaengine.engine.demux.FfmpegDemuxEngine
 import dev.cinemaengine.engine.audio.Verdict
 import dev.cinemaengine.engine.diagnostics.DiagnosticsLog
+import dev.cinemaengine.engine.video.VideoCapabilityProbe
 import dev.cinemaengine.engine.diagnostics.FailureCategory
 import dev.cinemaengine.engine.diagnostics.PlaybackFailure
 import dev.cinemaengine.engine.diagnostics.Redact
@@ -102,6 +103,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _capabilities = MutableStateFlow<AudioCapabilityProbe.Report?>(null)
     val capabilities: StateFlow<AudioCapabilityProbe.Report?> = _capabilities
+    private val _videoCapabilities = MutableStateFlow<VideoCapabilityProbe.Report?>(null)
+    val videoCapabilities: StateFlow<VideoCapabilityProbe.Report?> = _videoCapabilities
 
     /** Optional automation from the launch intent: select stream, mode, and start once opened. */
     data class AutoStart(val streamIndex: Int?, val mode: OutputMode?, val start: Boolean, val dump: Boolean = false)
@@ -603,6 +606,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             if (report != null) {
                 DiagnosticsLog.i("capabilities", "Probed audio capabilities", mapOf("report" to capabilitiesJson(report).toString()))
             }
+            val video = runCatching { VideoCapabilityProbe.probe(getApplication()) }
+                .onFailure { DiagnosticsLog.e("capabilities", "Video capability probe failed: ${it.message}") }
+                .getOrNull()
+            _videoCapabilities.value = video
+            if (video != null) {
+                DiagnosticsLog.i("capabilities", "Probed video capabilities", mapOf("report" to VideoCapabilityProbe.toJson(video).toString()))
+            }
         }
     }
 
@@ -644,6 +654,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
         })
         o.put("audioDecoders", JSONArray(r.audioDecoders))
+        o.put("video", _videoCapabilities.value?.let { VideoCapabilityProbe.toJson(it) } ?: JSONObject.NULL)
         return o
     }
 

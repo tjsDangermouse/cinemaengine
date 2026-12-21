@@ -63,6 +63,23 @@ class VideoPlannerTest {
         assertEquals(VideoPlanner.DV_STRIP, ok(VideoPlanner.plan(cfg(dv = 8), noDv)).dvMode)
     }
 
+    @Test fun profile7WithFullEnhancementLayerIsConvertedTo81OnTheProfile8Decoder() {
+        val fel = ok(VideoPlanner.plan(cfg(dv = 7, compat = 6).copy(dvP7El = "fel"), fireTv))
+        assertEquals("OMX.MTK.VIDEO.DECODER.DVHE.STH", fel.decoderName)
+        assertEquals("video/dolby-vision", fel.mime)
+        assertEquals(VideoPlanner.DV_PROFILE_DVHE_ST, fel.dvProfileConstant)
+        assertEquals(VideoPlanner.DV_TO_P81, fel.dvMode)
+        // Minimal EL, unknown, or not seen: the HEVC decoder with the per-RPU check, as before.
+        for (el in listOf("mel", "unknown: RPU CRC mismatch", null)) {
+            val p = ok(VideoPlanner.plan(cfg(dv = 7, compat = 6).copy(dvP7El = el), fireTv))
+            assertEquals("OMX.MTK.VIDEO.DECODER.HEVC", p.decoderName)
+            assertEquals(VideoPlanner.DV_P7_AUTO, p.dvMode)
+        }
+        // No Profile 8 decoder: no conversion.
+        val noP8 = fireTv.filter { !it.name.endsWith("DVHE.STH") }
+        assertEquals(VideoPlanner.DV_P7_AUTO, ok(VideoPlanner.plan(cfg(dv = 7, compat = 6).copy(dvP7El = "fel"), noP8)).dvMode)
+    }
+
     @Test fun untaggedDolbyVisionBaseLayerTakesItsColourFromTheCompatibilityId() {
         val untagged = cfg(dv = 7, compat = 6, trc = VideoConfig.AVCOL_TRC_UNSPECIFIED, mastering = null)
             .copy(colorPrimaries = VideoConfig.AVCOL_PRI_UNSPECIFIED)

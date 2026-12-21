@@ -56,6 +56,8 @@ object NativeBridge {
     const val DV_STRIP = 1
     /** Keep RPU and EL while the RPUs say minimal EL; drop both from the first full-EL (or unreadable) RPU. */
     const val DV_P7_AUTO = 2
+    /** Rewrite every RPU for Profile 8.1 and drop the EL, for a Dolby Vision Profile 8 decoder. */
+    const val DV_TO_P81 = 3
     /** Copies the next video packet into [dst]; returns its size or a READ_* code. Waits up to [timeoutMs]. */
     external fun readVideoPacket(handle: Long, dst: ByteBuffer, timeoutMs: Int): Int
     /** Fills [out] with ptsUs, dtsUs and keyframe (1/0) of the last packet from [readVideoPacket]. */

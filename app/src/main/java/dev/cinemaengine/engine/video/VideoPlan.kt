@@ -22,6 +22,8 @@ data class VideoConfig(
     val dvLevel: Int,
     val dvElPresent: Boolean,
     val dvBlCompatibilityId: Int,
+    /** Profile 7: what the first RPU said at open: "mel", "fel", "none", "unknown: ..."; null = not seen. */
+    val dvP7El: String? = null,
 ) {
     /** SMPTE ST 2086 values in natural units (chromaticity 0..1, luminance in cd/m²). */
     data class Mastering(
@@ -90,6 +92,7 @@ data class VideoConfig(
                 dvLevel = dv?.optInt("level") ?: 0,
                 dvElPresent = dv?.optBoolean("elPresent") ?: false,
                 dvBlCompatibilityId = dv?.optInt("blCompatibilityId") ?: -1,
+                dvP7El = dv?.optString("p7EnhancementLayer")?.takeIf { it.isNotEmpty() },
             ).withBaseLayerColour()
         }
     }
@@ -147,6 +150,7 @@ object VideoPlanner {
     // NativeBridge.DV_* values, repeated so this stays JVM-testable without loading the library.
     const val DV_STRIP = 1
     const val DV_P7_AUTO = 2
+    const val DV_TO_P81 = 3
 
     fun plan(c: VideoConfig, decoders: List<DecoderCandidate>): Result {
         // Only hardware, non-secure decoders: software decoding is never a fallback for video.
@@ -179,6 +183,20 @@ object VideoPlanner {
                 return Result.Error("Dolby Vision profile $dv needs a Dolby Vision decoder for this profile, and the device has none")
             }
             val base = firstFor("video/hevc") ?: return Result.Error("No hardware HEVC decoder")
+            // Profile 7 with a full enhancement layer: the HEVC decoder can't show it as Dolby Vision
+            // (black screen), so rewrite the RPUs for Profile 8.1 (scene-by-scene metadata kept, the
+            // enhancement layer's extra detail lost) and use the Profile 8 decoder.
+            val p8 = firstFor("video/dolby-vision", DV_PROFILE_DVHE_ST)
+            if (dv == 7 && c.dvP7El == "fel" && p8 != null) {
+                notes += "Dolby Vision P7 with a full enhancement layer, converted to Profile 8.1: scene-by-scene " +
+                    "Dolby Vision metadata kept; the enhancement layer can't be used on this device."
+                return Result.Ok(
+                    VideoPlan(
+                        p8.name, "video/dolby-vision", DV_PROFILE_DVHE_ST, dvLevelConstant(c.dvLevel),
+                        "Dolby Vision P8.1 (converted from P7 FEL)", notes, dvMode = DV_TO_P81,
+                    ),
+                )
+            }
             if (dv == 7) {
                 notes += "Dolby Vision P7 on the HEVC decoder: a minimal enhancement layer is passed on with its RPU " +
                     "(the decoder shows it as Dolby Vision); a full one is dropped and the HDR10 base layer plays."

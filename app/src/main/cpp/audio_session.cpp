@@ -178,6 +178,11 @@ std::string AudioSession::statsJson() const {
     j.kv("dvBytesDropped", dvBytesDropped_.load());
     {
         std::lock_guard<std::mutex> vlock(videoMutex_);
+        if (videoDvMode_ == DvMode::ToP81) {
+            j.kv("dvRpusConvertedToP81", videoDvRpusConverted_);
+            j.kv("dvRpuConversionErrors", videoDvRpuConversionErrors_);
+            if (!videoDvLastConversionError_.empty()) j.kv("dvLastConversionError", videoDvLastConversionError_);
+        }
         if (videoDvMode_ == DvMode::P7Auto) {
             j.kv("dvP7EnhancementLayer", videoDvElType_.empty() ? "not seen yet" : videoDvElType_);
             j.kv("dvP7Stripping", videoDvStripping_);
@@ -259,6 +264,9 @@ std::string AudioSession::selectVideo(int streamIndex) {
     videoDvStripping_ = false;
     videoDvElType_.clear();
     videoDvRpusChecked_ = 0;
+    videoDvRpusConverted_ = 0;
+    videoDvRpuConversionErrors_ = 0;
+    videoDvLastConversionError_.clear();
     // hvcC (version 1, at least 23 bytes): lengthSizeMinusOne is in byte 21. Annex-B extradata
     // means the packets are Annex-B already and pass through the filter unchanged.
     if (par->codec_id == AV_CODEC_ID_HEVC && par->extradata_size >= 23 && par->extradata[0] == 1) {
@@ -324,6 +332,8 @@ std::string AudioSession::selectVideo(int streamIndex) {
         j.kv("elPresent", cfg->el_present_flag != 0);
         j.kv("blPresent", cfg->bl_present_flag != 0);
         j.kv("blCompatibilityId", static_cast<int>(cfg->dv_bl_signal_compatibility_id));
+        std::string el = demux_->dvP7EnhancementLayer(streamIndex);
+        if (!el.empty()) j.kv("p7EnhancementLayer", el);
         j.endObject();
     }
     j.endObject();
@@ -436,6 +446,27 @@ int AudioSession::convertHevcLocked(AVPacket* pkt) {
         for (int i = 0; i < hevcLengthSize_; i++) n = (n << 8) | *p++;
         left -= hevcLengthSize_;
         int t = (p[0] >> 1) & 0x3f;
+        if (videoDvMode_ == DvMode::ToP81 && (t == 62 || t == 63)) {
+            if (t == 62) {
+                std::string err;
+                if (dovi::convertToProfile81(p, static_cast<int>(n), rpuOut_, err)) {
+                    videoDvRpusConverted_++;
+                    hevcOut_.insert(hevcOut_.end(), kStart, kStart + 4);
+                    hevcOut_.insert(hevcOut_.end(), rpuOut_.begin(), rpuOut_.end());
+                } else {
+                    if (videoDvRpuConversionErrors_++ < 5)
+                        LOGW("video: RPU at pts %lld not converted to Profile 8.1 (%s); dropped",
+                             static_cast<long long>(pkt->pts), err.c_str());
+                    videoDvLastConversionError_ = err;
+                }
+            } else {
+                dvNalsDropped_++;
+                dvBytesDropped_ += n;
+            }
+            p += n;
+            left -= static_cast<int>(n);
+            continue;
+        }
         bool strip = videoDvMode_ == DvMode::Strip || (videoDvMode_ == DvMode::P7Auto && videoDvStripping_);
         if (strip && (t == 62 || t == 63)) {  // Dolby Vision RPU / enhancement layer
             dvNalsDropped_++;
@@ -469,7 +500,7 @@ int AudioSession::convertHevcLocked(AVPacket* pkt) {
 
 bool AudioSession::setVideoDolbyVisionMode(int mode) {
     std::lock_guard<std::mutex> vlock(videoMutex_);
-    if (mode < 0 || mode > 2) {
+    if (mode < 0 || mode > 3) {
         setError("unknown Dolby Vision mode " + std::to_string(mode));
         return false;
     }
@@ -481,8 +512,11 @@ bool AudioSession::setVideoDolbyVisionMode(int mode) {
     videoDvMode_ = m;
     videoDvStripping_ = false;
     videoDvElType_.clear();
-    LOGI("video: Dolby Vision units: %s", m == DvMode::Pass ? "passed through" : m == DvMode::Strip ? "dropped (base layer only)"
-                                                                            : "checked per RPU (minimal EL kept, full EL dropped)");
+    LOGI("video: Dolby Vision units: %s",
+         m == DvMode::Pass    ? "passed through"
+         : m == DvMode::Strip ? "dropped (base layer only)"
+         : m == DvMode::ToP81 ? "RPUs converted to Profile 8.1, enhancement layer dropped"
+                              : "checked per RPU (minimal EL kept, full EL dropped)");
     return true;
 }
 

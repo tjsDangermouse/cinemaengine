@@ -1,5 +1,7 @@
 #include "demux_engine.h"
 
+#include "dovi_rpu.h"
+
 #include <algorithm>
 #include <cctype>
 #include <vector>
@@ -152,10 +154,19 @@ void DemuxEngine::deepProbeAudio() {
     };
     std::map<int, Dec> decs;
 
+    // Profile 7 HEVC video stays readable until its first RPU has been classified (see
+    // inspectDvP7Packet); the player chooses between the HEVC decoder and Profile 8.1 conversion by it.
+    auto isDvP7 = [](const AVStream* st) {
+        if (st->codecpar->codec_id != AV_CODEC_ID_HEVC || (st->disposition & AV_DISPOSITION_ATTACHED_PIC)) return false;
+        const AVPacketSideData* sd = av_packet_side_data_get(st->codecpar->coded_side_data, st->codecpar->nb_coded_side_data,
+                                                             AV_PKT_DATA_DOVI_CONF);
+        return sd && sd->size >= sizeof(AVDOVIDecoderConfigurationRecord) &&
+               reinterpret_cast<const AVDOVIDecoderConfigurationRecord*>(sd->data)->dv_profile == 7;
+    };
     for (unsigned i = 0; i < fmt_->nb_streams; i++) {
         AVStream* st = fmt_->streams[i];
         if (st->codecpar->codec_type != AVMEDIA_TYPE_AUDIO) {
-            st->discard = AVDISCARD_ALL;
+            st->discard = isDvP7(st) ? AVDISCARD_DEFAULT : AVDISCARD_ALL;
             continue;
         }
         AudioProbe& p = probes_[i];
@@ -195,6 +206,12 @@ void DemuxEngine::deepProbeAudio() {
         int r = av_read_frame(fmt_, pkt);
         if (r < 0) break;
         packets++;
+        if (fmt_->streams[pkt->stream_index]->codecpar->codec_type == AVMEDIA_TYPE_VIDEO) {
+            // Attached pictures arrive even when discarded; only Profile 7 streams are inspected, once.
+            if (isDvP7(fmt_->streams[pkt->stream_index]) && !dvP7El_.count(pkt->stream_index)) inspectDvP7Packet(pkt);
+            av_packet_unref(pkt);
+            continue;
+        }
         auto it = decs.find(pkt->stream_index);
         if (it != decs.end()) {
             AudioProbe& p = probes_[pkt->stream_index];
@@ -240,6 +257,38 @@ void DemuxEngine::deepProbeAudio() {
         if (st->codecpar->codec_type != AVMEDIA_TYPE_ATTACHMENT) st->discard = AVDISCARD_DEFAULT;
     }
     if (!rewind()) LOGW("could not seek back to start after probe; playback will start slightly later");
+}
+
+void DemuxEngine::inspectDvP7Packet(const AVPacket* pkt) {
+    AVStream* st = fmt_->streams[pkt->stream_index];
+    const AVCodecParameters* par = st->codecpar;
+    auto done = [&](const std::string& v) {
+        dvP7El_[pkt->stream_index] = v;
+        st->discard = AVDISCARD_ALL;  // no more video needed for the probe
+        LOGI("Dolby Vision P7 stream %d: enhancement layer %s", pkt->stream_index, v.c_str());
+    };
+    if (par->extradata_size < 23 || par->extradata[0] != 1) return done("unknown: HEVC stream is not length-prefixed");
+    int lengthSize = (par->extradata[21] & 3) + 1;
+    const uint8_t* q = pkt->data;
+    int left = pkt->size;
+    while (left >= lengthSize) {
+        uint32_t n = 0;
+        for (int i = 0; i < lengthSize; i++) n = (n << 8) | *q++;
+        left -= lengthSize;
+        if (n < 2 || n > static_cast<uint32_t>(left)) return done("unknown: malformed packet");
+        if (((q[0] >> 1) & 0x3f) == 62) {
+            dovi::RpuInfo r = dovi::classifyRpu(q, static_cast<int>(n));
+            switch (r.el) {
+                case dovi::ElType::Mel: return done("mel");
+                case dovi::ElType::Fel: return done("fel");
+                case dovi::ElType::NoResidual: return done("none");
+                default: return done("unknown: " + r.error);
+            }
+        }
+        q += n;
+        left -= static_cast<int>(n);
+    }
+    // No RPU in this packet: keep looking in the next one.
 }
 
 bool DemuxEngine::rewind() {

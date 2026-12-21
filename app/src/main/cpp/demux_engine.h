@@ -69,4 +69,14 @@ private:
     AVFormatContext* fmt_ = nullptr;
     InterruptState interrupt_;
     std::map<int, AudioProbe> probes_;
+    // Dolby Vision Profile 7 HEVC streams: what the first RPU read at open says about the
+    // enhancement layer ("mel", "fel", "none", or "unknown: <why>"). Absent = not seen.
+    std::map<int, std::string> dvP7El_;
+    void inspectDvP7Packet(const AVPacket* pkt);
+
+public:
+    std::string dvP7EnhancementLayer(int index) const {
+        auto it = dvP7El_.find(index);
+        return it == dvP7El_.end() ? "" : it->second;
+    }
 };

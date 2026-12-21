@@ -54,7 +54,9 @@ public:
     // the RPUs say the EL is minimal (the Fire TV's HEVC decoder then renders Dolby Vision itself),
     // and drop both from the first RPU that says full EL or can't be read (that decoder turns a FEL
     // stream black). False if the stream can't be filtered (HEVC not length-prefixed).
-    enum class DvMode { Pass = 0, Strip = 1, P7Auto = 2 };
+    // ToP81: rewrite every RPU for Profile 8.1 (dovi::convertToProfile81) and drop the EL, for a
+    // Dolby Vision Profile 8 decoder. An RPU that can't be converted is dropped and counted.
+    enum class DvMode { Pass = 0, Strip = 1, P7Auto = 2, ToP81 = 3 };
     bool setVideoDolbyVisionMode(int mode);
     VideoPacketInfo lastVideoPacket() const;
     int64_t lastPtsUs() const { return lastPtsUs_.load(); }
@@ -82,6 +84,10 @@ private:
     bool videoDvStripping_ = false;     // P7Auto: a FEL (or unreadable) RPU was seen
     std::string videoDvElType_;         // P7Auto: what the RPUs say, for stats and the log
     int64_t videoDvRpusChecked_ = 0;
+    int64_t videoDvRpusConverted_ = 0;
+    int64_t videoDvRpuConversionErrors_ = 0;
+    std::string videoDvLastConversionError_;
+    std::vector<uint8_t> rpuOut_;
     std::atomic<int64_t> dvNalsDropped_{0};
     std::atomic<int64_t> dvBytesDropped_{0};
     int convertHevcLocked(AVPacket* pkt);

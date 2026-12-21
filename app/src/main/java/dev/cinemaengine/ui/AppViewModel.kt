@@ -630,7 +630,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     // ------------------------------------------------------------------ player (Phase 2 step 3)
 
     /** Plays the film full screen: the given (or default) audio track in Mode D, and the main video stream. */
-    fun playFilm(audio: AudioStreamInfo? = null) {
+    fun playFilm(audio: AudioStreamInfo? = null, audioMode: OutputMode = OutputMode.D_AUTO) {
         val s = _session.value ?: return
         val a = audio ?: s.info.audio.firstOrNull { it.isDefault } ?: s.info.audio.firstOrNull() ?: return
         stop()
@@ -638,7 +638,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         videoDrain = null
         _videoDrainStats.value = null
         _selected.value = a
-        _mode.value = OutputMode.D_AUTO
+        _mode.value = if (a.codecKey.bitstream) audioMode else OutputMode.D_AUTO
         _options.value = OutputOptions()
         _receiver.value = null
         _playerError.value = null
@@ -666,7 +666,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             DiagnosticsLog.e("player", msg)
             _playerError.value = msg
         }
-        val audioPlan = when (val r = OutputPlanner.plan(stream, OutputMode.D_AUTO, _options.value)) {
+        val audioPlan = when (val r = OutputPlanner.plan(stream, _mode.value, _options.value)) {
             is OutputPlanner.Result.Ok -> r.plan
             is OutputPlanner.Result.Error -> return error("Audio: ${r.failure}")
         }

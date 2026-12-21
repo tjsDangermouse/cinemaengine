@@ -59,6 +59,14 @@ fun TracksScreen(vm: AppViewModel) {
                     Modifier.fillMaxWidth().padding(vertical = 4.dp).focusRequester(first),
                     subtitle = "Full screen, audio: ${default.label} (Mode D)",
                 )
+                if (default.codecKey.bitstream) {
+                    FocusButton(
+                        "Play film (audio Mode A, test)",
+                        { vm.playFilm(default, dev.cinemaengine.engine.audio.OutputMode.A_RAW) },
+                        Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                        subtitle = "Same, with the codec's own AudioTrack encoding (Fire OS packs it for HDMI)",
+                    )
+                }
             }
             SectionTitle("Audio test bench (audio only, choose a method)")
             info.audio.forEachIndexed { i, a ->

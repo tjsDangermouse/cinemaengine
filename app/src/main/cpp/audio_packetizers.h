@@ -71,9 +71,14 @@ public:
     void reset() override;
     std::string describe() const override;
     int64_t bursts() const { return bursts_; }
+    int64_t truehdUnitsDroppedBeforeSync() const { return droppedBeforeSync_; }
 
 private:
     static int writeCb(void* opaque, const uint8_t* buf, int size);
+    // FFmpeg's spdif muxer needs a TrueHD major sync before anything else (it carries the
+    // timing for MAT framing); after a mid-stream start, units before the first one are skipped.
+    bool seenMajorSync_ = false;
+    int64_t droppedBeforeSync_ = 0;
     void teardown();
     AVStream* st_;
     int dtshdRate_;

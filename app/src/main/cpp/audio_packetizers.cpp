@@ -189,6 +189,13 @@ int Iec61937Packetizer::push(const AVPacket* pkt, std::deque<OutputUnit>& out, s
         err = "spdif muxer not initialised";
         return AVERROR(EINVAL);
     }
+    if (st_->codecpar->codec_id == AV_CODEC_ID_TRUEHD && !seenMajorSync_) {
+        if (!isTrueHdMajorSync(pkt->data, pkt->size)) {
+            droppedBeforeSync_++;
+            return 0;
+        }
+        seenMajorSync_ = true;
+    }
     if (pendingPtsUs_ < 0) pendingPtsUs_ = ptsUs(pkt, st_->time_base);
 
     av_packet_ref(tmp_, pkt);
@@ -217,6 +224,7 @@ int Iec61937Packetizer::push(const AVPacket* pkt, std::deque<OutputUnit>& out, s
 }
 
 void Iec61937Packetizer::reset() {
+    seenMajorSync_ = false;
     std::string err;
     if (!init(err)) LOGE("IEC61937 reset failed: %s", err.c_str());
 }

@@ -7,6 +7,11 @@
 
 namespace {
 constexpr int kAudioWaitMs = 250;
+
+bool st_is_truehd(DemuxEngine* d, int index) {
+    AVStream* st = d->stream(index);
+    return st && st->codecpar->codec_id == AV_CODEC_ID_TRUEHD;
+}
 }
 
 AudioSession::AudioSession(std::unique_ptr<DemuxEngine> demux, JavaVM* vm) : demux_(std::move(demux)) {
@@ -174,6 +179,7 @@ std::string AudioSession::statsJson() const {
         j.kv("truehdUnitsDroppedBeforeSync", raw->truehdUnitsDroppedBeforeSync());
     } else if (auto* iec = dynamic_cast<Iec61937Packetizer*>(packetizer_.get())) {
         j.kv("iecBursts", iec->bursts());
+        if (st_is_truehd(demux_.get(), cfg_.streamIndex)) j.kv("truehdUnitsDroppedBeforeSync", iec->truehdUnitsDroppedBeforeSync());
     } else if (auto* pcm = dynamic_cast<PcmPacketizer*>(packetizer_.get())) {
         j.kv("pcmDecodeErrors", pcm->decodeErrors());
         j.kv("pcmInputLayout", pcm->inLayoutSeen());

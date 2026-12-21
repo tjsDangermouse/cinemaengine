@@ -22,6 +22,7 @@ add_library(cinemaengine SHARED
     packet_reader.cpp
     json_writer.cpp
     dovi_rpu.cpp
+    hdr_sei.cpp
 )
 
 target_include_directories(cinemaengine PRIVATE ${FFMPEG_PREFIX}/include)

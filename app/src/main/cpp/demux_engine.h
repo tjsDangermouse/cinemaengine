@@ -5,6 +5,7 @@
 #include <string>
 
 #include "ffmpeg.h"
+#include "hdr_sei.h"
 #include "java_media_io.h"
 
 // What a short decode of the first packets revealed about an audio stream.
@@ -72,9 +73,23 @@ private:
     // Dolby Vision Profile 7 HEVC streams: what the first RPU read at open says about the
     // enhancement layer ("mel", "fel", "none", or "unknown: <why>"). Absent = not seen.
     std::map<int, std::string> dvP7El_;
-    void inspectDvP7Packet(const AVPacket* pkt);
+    // HDR10 static metadata from the first packets' SEI (HEVC/H.264), for containers without it.
+    std::map<int, hdrsei::StaticHdr> seiHdr_;
+    struct VideoInspect {
+        bool p7 = false;
+        bool keyframeSeen = false;
+        int packets = 0;
+    };
+    std::map<int, VideoInspect> inspect_;
+    // Returns true when the stream needs no more packets.
+    bool inspectVideoPacket(const AVPacket* pkt, VideoInspect& vi);
 
 public:
+    // Stream SEI metadata (all false if none was found in the first packets).
+    hdrsei::StaticHdr streamHdr(int index) const {
+        auto it = seiHdr_.find(index);
+        return it == seiHdr_.end() ? hdrsei::StaticHdr{} : it->second;
+    }
     std::string dvP7EnhancementLayer(int index) const {
         auto it = dvP7El_.find(index);
         return it == dvP7El_.end() ? "" : it->second;

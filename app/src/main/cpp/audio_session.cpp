@@ -314,12 +314,31 @@ std::string AudioSession::selectVideo(int streamIndex) {
             j.endObject();
         }
     }
+    // Not in the container: from the stream's SEI, read at open.
+    hdrsei::StaticHdr sei = demux_->streamHdr(streamIndex);
+    if (!md && sei.hasMastering) {
+        j.beginObjectIn("mastering");
+        const char* names[3] = {"r", "g", "b"};
+        for (int c = 0; c < 3; c++) {
+            j.kv((std::string(names[c]) + "x").c_str(), sei.primaries[c][0]);
+            j.kv((std::string(names[c]) + "y").c_str(), sei.primaries[c][1]);
+        }
+        j.kv("wx", sei.whitePoint[0]);
+        j.kv("wy", sei.whitePoint[1]);
+        j.kv("maxLum", sei.maxLuminance);
+        j.kv("minLum", sei.minLuminance);
+        j.kv("source", "stream SEI");
+        j.endObject();
+    }
     const AVPacketSideData* cl = av_packet_side_data_get(par->coded_side_data, par->nb_coded_side_data,
                                                          AV_PKT_DATA_CONTENT_LIGHT_LEVEL);
     if (cl) {
         auto* c = reinterpret_cast<const AVContentLightMetadata*>(cl->data);
         j.kv("maxCll", static_cast<int64_t>(c->MaxCLL));
         j.kv("maxFall", static_cast<int64_t>(c->MaxFALL));
+    } else if (sei.hasLightLevel) {
+        j.kv("maxCll", static_cast<int64_t>(sei.maxCll));
+        j.kv("maxFall", static_cast<int64_t>(sei.maxFall));
     }
     const AVPacketSideData* dv = av_packet_side_data_get(par->coded_side_data, par->nb_coded_side_data,
                                                          AV_PKT_DATA_DOVI_CONF);

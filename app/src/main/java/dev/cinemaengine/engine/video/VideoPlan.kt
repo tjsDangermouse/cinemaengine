@@ -200,7 +200,13 @@ object VideoPlanner {
             if (dv == 7) {
                 notes += "Dolby Vision P7 on the HEVC decoder: a minimal enhancement layer is passed on with its RPU " +
                     "(the decoder shows it as Dolby Vision); a full one is dropped and the HDR10 base layer plays."
-                return Result.Ok(VideoPlan(base.name, "video/hevc", null, null, "Dolby Vision P7 (minimal EL) or ${hdrLabel(c)} (full EL)", notes, dvMode = DV_P7_AUTO))
+                // Known at open for most films; otherwise the per-RPU check decides during playback.
+                val label = when (c.dvP7El) {
+                    "mel" -> "Dolby Vision P7 (minimal enhancement layer)"
+                    "fel" -> "${hdrLabel(c)} (Dolby Vision P7 base layer; full enhancement layer)"
+                    else -> "Dolby Vision P7 (minimal EL) or ${hdrLabel(c)} (full EL)"
+                }
+                return Result.Ok(VideoPlan(base.name, "video/hevc", null, null, label, notes, dvMode = DV_P7_AUTO))
             }
             notes += "Dolby Vision P$dv: no decoder for this profile. Playing the base layer without Dolby Vision."
             return Result.Ok(VideoPlan(base.name, "video/hevc", null, null, "${hdrLabel(c)} (Dolby Vision base layer)", notes, dvMode = DV_STRIP))

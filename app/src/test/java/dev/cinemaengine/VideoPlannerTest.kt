@@ -75,6 +75,7 @@ class VideoPlannerTest {
             assertEquals("OMX.MTK.VIDEO.DECODER.HEVC", p.decoderName)
             assertEquals(VideoPlanner.DV_P7_AUTO, p.dvMode)
         }
+        assertEquals("Dolby Vision P7 (minimal enhancement layer)", ok(VideoPlanner.plan(cfg(dv = 7, compat = 6).copy(dvP7El = "mel"), fireTv)).outputLabel)
         // No Profile 8 decoder: no conversion.
         val noP8 = fireTv.filter { !it.name.endsWith("DVHE.STH") }
         assertEquals(VideoPlanner.DV_P7_AUTO, ok(VideoPlanner.plan(cfg(dv = 7, compat = 6).copy(dvP7El = "fel"), noP8)).dvMode)

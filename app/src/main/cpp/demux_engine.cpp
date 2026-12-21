@@ -154,19 +154,25 @@ void DemuxEngine::deepProbeAudio() {
     };
     std::map<int, Dec> decs;
 
-    // Profile 7 HEVC video stays readable until its first RPU has been classified (see
-    // inspectDvP7Packet); the player chooses between the HEVC decoder and Profile 8.1 conversion by it.
-    auto isDvP7 = [](const AVStream* st) {
-        if (st->codecpar->codec_id != AV_CODEC_ID_HEVC || (st->disposition & AV_DISPOSITION_ATTACHED_PIC)) return false;
-        const AVPacketSideData* sd = av_packet_side_data_get(st->codecpar->coded_side_data, st->codecpar->nb_coded_side_data,
-                                                             AV_PKT_DATA_DOVI_CONF);
-        return sd && sd->size >= sizeof(AVDOVIDecoderConfigurationRecord) &&
-               reinterpret_cast<const AVDOVIDecoderConfigurationRecord*>(sd->data)->dv_profile == 7;
-    };
+    // HEVC and H.264 video stays readable until its first keyframe has been looked at: its SEI
+    // carries the HDR10 static metadata many MKVs don't repeat in the container, and in Profile 7
+    // its RPU says whether the enhancement layer is minimal or full, by which the player chooses
+    // between the HEVC decoder and Profile 8.1 conversion. See inspectVideoPacket.
+    for (unsigned i = 0; i < fmt_->nb_streams; i++) {
+        AVStream* st = fmt_->streams[i];
+        const AVCodecParameters* par = st->codecpar;
+        bool lengthPrefixed = par->extradata_size >= 7 && par->extradata[0] == 1;  // hvcC / avcC
+        if ((par->codec_id != AV_CODEC_ID_HEVC && par->codec_id != AV_CODEC_ID_H264) || !lengthPrefixed ||
+            (st->disposition & AV_DISPOSITION_ATTACHED_PIC))
+            continue;
+        const AVPacketSideData* sd = av_packet_side_data_get(par->coded_side_data, par->nb_coded_side_data, AV_PKT_DATA_DOVI_CONF);
+        inspect_[i].p7 = par->codec_id == AV_CODEC_ID_HEVC && sd && sd->size >= sizeof(AVDOVIDecoderConfigurationRecord) &&
+                         reinterpret_cast<const AVDOVIDecoderConfigurationRecord*>(sd->data)->dv_profile == 7;
+    }
     for (unsigned i = 0; i < fmt_->nb_streams; i++) {
         AVStream* st = fmt_->streams[i];
         if (st->codecpar->codec_type != AVMEDIA_TYPE_AUDIO) {
-            st->discard = isDvP7(st) ? AVDISCARD_DEFAULT : AVDISCARD_ALL;
+            st->discard = inspect_.count(i) ? AVDISCARD_DEFAULT : AVDISCARD_ALL;
             continue;
         }
         AudioProbe& p = probes_[i];
@@ -207,8 +213,11 @@ void DemuxEngine::deepProbeAudio() {
         if (r < 0) break;
         packets++;
         if (fmt_->streams[pkt->stream_index]->codecpar->codec_type == AVMEDIA_TYPE_VIDEO) {
-            // Attached pictures arrive even when discarded; only Profile 7 streams are inspected, once.
-            if (isDvP7(fmt_->streams[pkt->stream_index]) && !dvP7El_.count(pkt->stream_index)) inspectDvP7Packet(pkt);
+            // Attached pictures arrive even when discarded; only the inspected streams are looked at.
+            auto vi = inspect_.find(pkt->stream_index);
+            if (vi != inspect_.end() && fmt_->streams[pkt->stream_index]->discard != AVDISCARD_ALL &&
+                inspectVideoPacket(pkt, vi->second))
+                fmt_->streams[pkt->stream_index]->discard = AVDISCARD_ALL;
             av_packet_unref(pkt);
             continue;
         }
@@ -259,36 +268,54 @@ void DemuxEngine::deepProbeAudio() {
     if (!rewind()) LOGW("could not seek back to start after probe; playback will start slightly later");
 }
 
-void DemuxEngine::inspectDvP7Packet(const AVPacket* pkt) {
-    AVStream* st = fmt_->streams[pkt->stream_index];
-    const AVCodecParameters* par = st->codecpar;
-    auto done = [&](const std::string& v) {
-        dvP7El_[pkt->stream_index] = v;
-        st->discard = AVDISCARD_ALL;  // no more video needed for the probe
-        LOGI("Dolby Vision P7 stream %d: enhancement layer %s", pkt->stream_index, v.c_str());
+bool DemuxEngine::inspectVideoPacket(const AVPacket* pkt, VideoInspect& vi) {
+    constexpr int kMaxInspectPackets = 100;
+    int idx = pkt->stream_index;
+    const AVCodecParameters* par = fmt_->streams[idx]->codecpar;
+    bool hevc = par->codec_id == AV_CODEC_ID_HEVC;
+    int lengthSize = hevc ? (par->extradata_size >= 23 ? (par->extradata[21] & 3) + 1 : 4) : (par->extradata[4] & 3) + 1;
+    auto setEl = [&](const std::string& v) {
+        dvP7El_[idx] = v;
+        LOGI("Dolby Vision P7 stream %d: enhancement layer %s", idx, v.c_str());
     };
-    if (par->extradata_size < 23 || par->extradata[0] != 1) return done("unknown: HEVC stream is not length-prefixed");
-    int lengthSize = (par->extradata[21] & 3) + 1;
+    vi.packets++;
+    bool key = (pkt->flags & AV_PKT_FLAG_KEY) != 0;
     const uint8_t* q = pkt->data;
     int left = pkt->size;
     while (left >= lengthSize) {
         uint32_t n = 0;
         for (int i = 0; i < lengthSize; i++) n = (n << 8) | *q++;
         left -= lengthSize;
-        if (n < 2 || n > static_cast<uint32_t>(left)) return done("unknown: malformed packet");
-        if (((q[0] >> 1) & 0x3f) == 62) {
+        if (n < 2 || n > static_cast<uint32_t>(left)) {
+            if (vi.p7 && !dvP7El_.count(idx)) setEl("unknown: malformed packet");
+            return true;
+        }
+        int type = hevc ? (q[0] >> 1) & 0x3f : q[0] & 0x1f;
+        if ((hevc && type == 39) || (!hevc && type == 6)) hdrsei::parseSeiNal(q, static_cast<int>(n), hevc, seiHdr_[idx]);
+        if (vi.p7 && type == 62 && !dvP7El_.count(idx)) {
             dovi::RpuInfo r = dovi::classifyRpu(q, static_cast<int>(n));
             switch (r.el) {
-                case dovi::ElType::Mel: return done("mel");
-                case dovi::ElType::Fel: return done("fel");
-                case dovi::ElType::NoResidual: return done("none");
-                default: return done("unknown: " + r.error);
+                case dovi::ElType::Mel: setEl("mel"); break;
+                case dovi::ElType::Fel: setEl("fel"); break;
+                case dovi::ElType::NoResidual: setEl("none"); break;
+                default: setEl("unknown: " + r.error); break;
             }
         }
         q += n;
         left -= static_cast<int>(n);
     }
-    // No RPU in this packet: keep looking in the next one.
+    if (key) vi.keyframeSeen = true;
+    bool done = vi.keyframeSeen && (!vi.p7 || dvP7El_.count(idx));
+    if (!done && vi.packets >= kMaxInspectPackets) {
+        if (vi.p7 && !dvP7El_.count(idx)) setEl("unknown: no RPU in the first packets");
+        done = true;
+    }
+    if (done) {
+        const hdrsei::StaticHdr& h = seiHdr_[idx];
+        LOGI("video stream %d: HDR10 metadata in the stream: mastering %s, light level %s", idx,
+             h.hasMastering ? "yes" : "no", h.hasLightLevel ? "yes" : "no");
+    }
+    return done;
 }
 
 bool DemuxEngine::rewind() {
@@ -434,12 +461,14 @@ std::string DemuxEngine::mediaInfoJson() const {
                 j.kv("blCompatibilityId", static_cast<int64_t>(cfg->dv_bl_signal_compatibility_id));
                 j.endObject();
             }
+            // From the container, or else from the stream's SEI (inspectVideoPacket).
+            hdrsei::StaticHdr sei = streamHdr(static_cast<int>(i));
             j.kv("masteringDisplayMetadata",
                  av_packet_side_data_get(par->coded_side_data, par->nb_coded_side_data,
-                                         AV_PKT_DATA_MASTERING_DISPLAY_METADATA) != nullptr);
+                                         AV_PKT_DATA_MASTERING_DISPLAY_METADATA) != nullptr || sei.hasMastering);
             j.kv("contentLightLevel",
                  av_packet_side_data_get(par->coded_side_data, par->nb_coded_side_data,
-                                         AV_PKT_DATA_CONTENT_LIGHT_LEVEL) != nullptr);
+                                         AV_PKT_DATA_CONTENT_LIGHT_LEVEL) != nullptr || sei.hasLightLevel);
         } else if (par->codec_type == AVMEDIA_TYPE_ATTACHMENT) {
             j.kv("filename", tag(st->metadata, "filename"));
             j.kv("mimetype", tag(st->metadata, "mimetype"));

@@ -698,6 +698,28 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         e.start()
         ve?.start()
         videoEngine = ve
+        playerStatsJob?.cancel()
+        playerStatsJob = viewModelScope.launch(Dispatchers.IO) {
+            // A periodic health line, so playback can be checked from the log without the overlay.
+            while (true) {
+                delay(30_000)
+                val v = videoEngine ?: break
+                val vs = v.stats.value
+                val es = engine?.status?.value ?: break
+                val reader = runCatching { JSONObject(NativeBridge.stats(s.handle)).optJSONObject("reader") }.getOrNull()
+                DiagnosticsLog.i(
+                    "player", "Playback health",
+                    mapOf(
+                        "state" to es.state.name, "positionUs" to es.positionUs,
+                        "framesShown" to vs.framesRendered, "framesDropped" to vs.framesDropped, "videoWaitMs" to vs.waitingForDataMs,
+                        "audioUnderruns" to es.underruns, "audioLongestWaitMs" to es.longestStarvationMs,
+                        "audioQueuedSec" to reader?.optDouble("audioQueuedSec"), "videoQueuedSec" to reader?.optDouble("videoQueuedSec"),
+                        "queuedMB" to ((reader?.optLong("audioQueuedBytes") ?: 0) + (reader?.optLong("videoQueuedBytes") ?: 0)) / 1_048_576,
+                        "longestReadMs" to reader?.optLong("longestReadMs"),
+                    ),
+                )
+            }
+        }
         _status.value = e.status.value
         DiagnosticsLog.i(
             "player", "Playing",
@@ -705,8 +727,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         )
     }
 
+    private var playerStatsJob: kotlinx.coroutines.Job? = null
+
     @Synchronized
     fun stopPlayer() {
+        playerStatsJob?.cancel()
+        playerStatsJob = null
         videoEngine?.release()
         videoEngine = null
         _videoStats.value = null

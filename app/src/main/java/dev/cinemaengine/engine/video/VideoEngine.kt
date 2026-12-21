@@ -87,6 +87,8 @@ class VideoEngine(
     private var feeder: Thread? = null
     private var renderer: Thread? = null
     private val packet: ByteBuffer = ByteBuffer.allocateDirect(16 * 1024 * 1024)
+    private var lastFormat = ""
+    private var formatChanges = 0L
 
     private fun fail(category: FailureCategory, message: String) {
         val f = PlaybackFailure(category, message)
@@ -141,8 +143,12 @@ class VideoEngine(
         }
 
         override fun onOutputFormatChanged(c: MediaCodec, format: MediaFormat) {
+            // Dolby Vision decoders report a "change" with every frame (dynamic metadata); log real changes only.
             val desc = format.toString()
-            DiagnosticsLog.i("video", "Decoder output format", mapOf("format" to desc))
+            formatChanges++
+            if (desc == lastFormat) return
+            lastFormat = desc
+            DiagnosticsLog.i("video", "Decoder output format", mapOf("format" to desc, "changeCallbacks" to formatChanges))
             // The visible picture is the crop rectangle; width/height include decoder padding (e.g. 1088 rows).
             val cl = format.getIntegerOrNull("crop-left"); val cr = format.getIntegerOrNull("crop-right")
             val ct = format.getIntegerOrNull("crop-top"); val cb = format.getIntegerOrNull("crop-bottom")

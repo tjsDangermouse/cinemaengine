@@ -72,9 +72,18 @@ public:
     std::string describe() const override;
     int64_t bursts() const { return bursts_; }
     int64_t truehdUnitsDroppedBeforeSync() const { return droppedBeforeSync_; }
+    int64_t truehdRestarts() const { return truehdRestarts_; }
 
 private:
     static int writeCb(void* opaque, const uint8_t* buf, int size);
+    // TrueHD splices (e.g. seamless branching on the disc) start a new segment with a major sync
+    // whose input timing jumps. FFmpeg's spdif muxer doesn't handle that ("Unusual frame timing")
+    // and keeps packing as if the timing were continuous, after which the receiver goes silent.
+    // At such a jump the MAT framing is restarted at the major sync, like after a seek.
+    bool truehdDiscontinuity(const AVPacket* pkt);
+    int truehdPrevTiming_ = -1;
+    int truehdSamplesPerFrame_ = 0;
+    int64_t truehdRestarts_ = 0;
     // FFmpeg's spdif muxer needs a TrueHD major sync before anything else (it carries the
     // timing for MAT framing); after a mid-stream start, units before the first one are skipped.
     bool seenMajorSync_ = false;

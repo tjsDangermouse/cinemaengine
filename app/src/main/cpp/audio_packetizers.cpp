@@ -189,12 +189,34 @@ int Iec61937Packetizer::push(const AVPacket* pkt, std::deque<OutputUnit>& out, s
         err = "spdif muxer not initialised";
         return AVERROR(EINVAL);
     }
-    if (st_->codecpar->codec_id == AV_CODEC_ID_TRUEHD && !seenMajorSync_) {
-        if (!isTrueHdMajorSync(pkt->data, pkt->size)) {
-            droppedBeforeSync_++;
-            return 0;
+    if (st_->codecpar->codec_id == AV_CODEC_ID_TRUEHD) {
+        if (seenMajorSync_ && truehdDiscontinuity(pkt)) {
+            truehdRestarts_++;
+            LOGW("TrueHD timing jumps at %.3f s (splice in the stream): restarting IEC 61937 MAT framing%s",
+                 ptsUs(pkt, st_->time_base) / 1e6,
+                 isTrueHdMajorSync(pkt->data, pkt->size) ? " at this major sync" : " at the next major sync");
+            std::string err2;
+            if (!init(err2)) {
+                err = err2;
+                return AVERROR(EINVAL);
+            }
+            seenMajorSync_ = false;
         }
-        seenMajorSync_ = true;
+        if (!seenMajorSync_) {
+            if (!isTrueHdMajorSync(pkt->data, pkt->size)) {
+                droppedBeforeSync_++;
+                return 0;
+            }
+            seenMajorSync_ = true;
+        }
+        if (pkt->size >= 10) {
+            if (isTrueHdMajorSync(pkt->data, pkt->size)) {
+                // Same rule as FFmpeg's spdif_header_truehd: 40 << (ratebits & 3) samples per unit.
+                int ratebits = pkt->data[7] == 0xba ? pkt->data[8] >> 4 : pkt->data[9] >> 4;
+                truehdSamplesPerFrame_ = 40 << (ratebits & 3);
+            }
+            truehdPrevTiming_ = AV_RB16(pkt->data + 2);
+        }
     }
     if (pendingPtsUs_ < 0) pendingPtsUs_ = ptsUs(pkt, st_->time_base);
 
@@ -223,8 +245,19 @@ int Iec61937Packetizer::push(const AVPacket* pkt, std::deque<OutputUnit>& out, s
     return 0;
 }
 
+bool Iec61937Packetizer::truehdDiscontinuity(const AVPacket* pkt) {
+    if (pkt->size < 10 || truehdPrevTiming_ < 0 || truehdSamplesPerFrame_ <= 0) return false;
+    uint16_t delta = static_cast<uint16_t>(AV_RB16(pkt->data + 2) - truehdPrevTiming_);
+    // FFmpeg gives up when the padding needed before a unit reaches half a MAT frame (30720 bytes,
+    // 2560 bytes per 1/1200 s), i.e. a gap of more than 12 units; a zero or backwards step (which
+    // wraps to a large uint16) is equally impossible in a continuous stream.
+    int64_t deltaBytes = static_cast<int64_t>(delta) * 2560 / truehdSamplesPerFrame_;
+    return delta == 0 || deltaBytes >= 30720;
+}
+
 void Iec61937Packetizer::reset() {
     seenMajorSync_ = false;
+    truehdPrevTiming_ = -1;
     std::string err;
     if (!init(err)) LOGE("IEC61937 reset failed: %s", err.c_str());
 }

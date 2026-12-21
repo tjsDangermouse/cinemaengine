@@ -179,7 +179,10 @@ std::string AudioSession::statsJson() const {
         j.kv("truehdUnitsDroppedBeforeSync", raw->truehdUnitsDroppedBeforeSync());
     } else if (auto* iec = dynamic_cast<Iec61937Packetizer*>(packetizer_.get())) {
         j.kv("iecBursts", iec->bursts());
-        if (st_is_truehd(demux_.get(), cfg_.streamIndex)) j.kv("truehdUnitsDroppedBeforeSync", iec->truehdUnitsDroppedBeforeSync());
+        if (st_is_truehd(demux_.get(), cfg_.streamIndex)) {
+            j.kv("truehdUnitsDroppedBeforeSync", iec->truehdUnitsDroppedBeforeSync());
+            j.kv("truehdRestarts", iec->truehdRestarts());
+        }
     } else if (auto* pcm = dynamic_cast<PcmPacketizer*>(packetizer_.get())) {
         j.kv("pcmDecodeErrors", pcm->decodeErrors());
         j.kv("pcmInputLayout", pcm->inLayoutSeen());

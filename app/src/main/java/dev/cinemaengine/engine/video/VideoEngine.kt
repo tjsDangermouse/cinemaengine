@@ -46,6 +46,9 @@ class VideoEngine(
         const val LATE_US = 40_000L
         const val EARLY_US = 30_000L
         const val STARVATION_LIMIT_MS = 30_000L
+        /** Per-second video figures kept for the log before a warning, and logged after it. */
+        const val RECENT_SECONDS = 10
+        const val FOLLOW_SECONDS = 5
 
         /** The Android emulator (goldfish/ranchu), never a Fire TV. Gates the debug-only software decoder. */
         fun isEmulator(): Boolean =
@@ -409,8 +412,20 @@ class VideoEngine(
      * Logs one line per second (DEBUG, in the session log) describing what went into and came out of
      * the decoder, and a WARN when output stops advancing or decoding falls behind.
      */
+    /**
+     * Seconds in a row, while the clock runs, in which the decoder produced no frame although it
+     * was not waiting for network data (0 while paused or starting). Read by the Player's watch.
+     */
+    @Volatile var stalledSeconds: Int = 0
+        private set
+
     private fun diagLoop() {
-        var stalledSeconds = 0
+        stalledSeconds = 0
+        // The per-second figures are kept in memory and written to the log only around a problem
+        // (the last RECENT_SECONDS before a warning, and FOLLOW_SECONDS after it): written every
+        // second they were 90% of the log during a film.
+        val recent = ArrayDeque<Map<String, Any?>>()
+        var followSeconds = 0
         var heldCooldown = 0
         while (running) {
             try { Thread.sleep(1000) } catch (e: InterruptedException) { return }
@@ -423,6 +438,7 @@ class VideoEngine(
             val clock = clockUs()
             if (clock < 0) {  // paused or (re)starting
                 heldCooldown = 3
+                stalledSeconds = 0
                 continue
             }
             // Frames held during a pause or rebuffer make the decode times of the next seconds meaningless.
@@ -441,9 +457,17 @@ class VideoEngine(
                 "lagThisSecMs" to (if (d.lagN > 0) d.lagSumUs / d.lagN / 1000 else null),
                 "clockSource" to clockSource(),
             )
-            DiagnosticsLog.d("video", "Video second", fields)
-            stalledSeconds = if (d.outFrames == 0L) stalledSeconds + 1 else 0
+            if (followSeconds > 0) {
+                followSeconds--
+                DiagnosticsLog.d("video", "Video second", fields)
+            } else {
+                recent.addLast(fields)
+                while (recent.size > RECENT_SECONDS) recent.removeFirst()
+            }
+            stalledSeconds = if (d.outFrames == 0L && _stats.value.waitingForDataMs == 0L && !_stats.value.ended) stalledSeconds + 1 else 0
             if (!held && (stalledSeconds == 2 || d.maxLatencyMs > 1500 || d.nonMonotonic > 0)) {
+                while (recent.isNotEmpty()) DiagnosticsLog.d("video", "Video second", recent.removeFirst())
+                followSeconds = FOLLOW_SECONDS
                 DiagnosticsLog.w(
                     "video",
                     when {

@@ -253,6 +253,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         DiagnosticsLog.i("app", "CinemaEngine started", mapOf("ffmpeg" to ffmpegInfo))
+        dev.cinemaengine.engine.diagnostics.MainThreadWatchdog.start()
         refreshCapabilities()
         plex.startUp()
         discoverServers()
@@ -266,6 +267,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     _playerWarning.value = p.warning.value
                     _clockDriftPpm.value = p.clockDriftPpm.value
                     _playerFailure.value = p.failure.value
+                    _playerRecovering.value = p.recoveringAudio
                 }
                 engine?.let { e ->
                     e.poll()
@@ -639,8 +641,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Remembers where the Player is, so a restart (the surface coming back) continues from there. */
     private fun notePlayerPosition() {
         val s = _session.value ?: return
-        val pos = _status.value.positionUs
-        if (player != null && pos >= 0) playerStartUs = (pos - s.info.startTimeUs).coerceAtLeast(0)
+        val p = player ?: return
+        // The player's own position, kept through a pause, a seek and a failure: by the time the
+        // surface goes, Fire OS has usually taken the HDMI audio away and the audio status reads 0.
+        val pos = p.positionUs.takeIf { it >= 0 } ?: _status.value.positionUs
+        if (pos >= 0) playerStartUs = (pos - s.info.startTimeUs).coerceAtLeast(0)
+        playerStartPaused = p.wantsPaused
     }
 
     fun closeSession() {
@@ -858,12 +864,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Plays the film full screen: the given (or default) audio track in Mode D, and the main video stream. */
     /** Where the next Player start begins (tests: --ei startsec N), 0 = the beginning. */
     @Volatile private var playerStartUs = 0L
+    /** Start the Player paused (the film was paused when the app went to the background). */
+    @Volatile private var playerStartPaused = false
 
     /** Test: play a Dolby Vision film as its HDR10 base layer (VideoPlanner.plan hdr10Only). */
     @Volatile private var playerHdr10Only = false
 
     fun playFilm(audio: AudioStreamInfo? = null, audioMode: OutputMode = OutputMode.D_AUTO, startUs: Long = 0, hdr10Only: Boolean = false) {
         playerStartUs = startUs
+        playerStartPaused = false
         playerHdr10Only = hdr10Only
         val s = _session.value ?: return
         val a = audio ?: s.info.audio.firstOrNull { it.isDefault } ?: s.info.audio.firstOrNull() ?: return
@@ -878,6 +887,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         _playerError.value = null
         _playerVideo.value = null
         displayReady = false
+        resumeAfterBackground = false
         pendingSurface = null
         navigate(Screen.Player)
         // Playback starts once the display runs at the film's rate (the HDMI re-sync would
@@ -897,6 +907,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             // The app went to the background: continue from here when the surface returns.
             notePlayerPosition()
             stopPlayer()
+            if (_screen.value == Screen.Player && displayReady) {
+                // Fire OS puts the launcher's display mode back meanwhile; on return it switches to the
+                // film's mode again, which turns HDMI audio off for a moment. Wait for that first.
+                displayReady = false
+                resumeAfterBackground = true
+            }
             plexNowPlaying?.let { np ->
                 if (np.lastState != null && np.lastState != "stopped") {
                     np.lastState = "stopped"
@@ -905,8 +921,24 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
             return
         }
+        if (resumeAfterBackground) {
+            resumeAfterBackground = false
+            val s = _session.value ?: return
+            val a = _selected.value ?: return
+            viewModelScope.launch(Dispatchers.IO) {
+                DiagnosticsLog.i("player", "Back from the background: waiting for the display mode and HDMI audio before restarting")
+                val switched = matchDisplayMode(s)
+                if (switched) waitForAudioPassthrough(a)
+                displayReady = true
+                tryStartPlayer()
+            }
+            return
+        }
         tryStartPlayer()
     }
+
+    /** The Player's surface went with the app to the background; set up the display again when it returns. */
+    @Volatile private var resumeAfterBackground = false
 
     @Volatile private var displayReady = false
     @Volatile private var pendingSurface: Surface? = null
@@ -929,6 +961,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun setMatchFrameRate(on: Boolean) {
         _matchFrameRate.value = on
         prefs.edit().putBoolean("matchFrameRate", on).apply()
+    }
+
+    /** Switch the HDMI output to the film's resolution (1080p for a 1080p film) so the TV upscales, not the Fire TV. */
+    private val _matchResolution = MutableStateFlow(prefs.getBoolean("matchResolution", true))
+    val matchResolution: StateFlow<Boolean> = _matchResolution
+    fun setMatchResolution(on: Boolean) {
+        _matchResolution.value = on
+        prefs.edit().putBoolean("matchResolution", on).apply()
     }
 
     /** Applied by MainActivity to window.attributes.preferredDisplayModeId (0 = system default). */
@@ -963,14 +1003,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Requests the film's frame rate and resolution (see [DisplayModeMatcher]) and waits until the TV has switched. Returns true if it switched. Bounded. */
-    /** Switch the HDMI output to the film's resolution (1080p for a 1080p film) so the TV upscales, not the Fire TV. */
-    private val _matchResolution = MutableStateFlow(prefs.getBoolean("matchResolution", true))
-    val matchResolution: StateFlow<Boolean> = _matchResolution
-    fun setMatchResolution(on: Boolean) {
-        _matchResolution.value = on
-        prefs.edit().putBoolean("matchResolution", on).apply()
-    }
-
     private suspend fun matchDisplayMode(s: EngineSession): Boolean {
         val display = getApplication<Application>().getSystemService(DisplayManager::class.java)?.getDisplay(Display.DEFAULT_DISPLAY)
         val v = s.info.video.firstOrNull()
@@ -1032,6 +1064,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val _playerPhase = MutableStateFlow<String?>(null)
     /** What the Player is waiting for right now (seek, decoder, display), null when nothing. */
     val playerPhase: StateFlow<String?> = _playerPhase
+    /** The Player is reconnecting after the HDMI audio output went away (its audio failure is not shown meanwhile). */
+    private val _playerRecovering = MutableStateFlow(false)
+    val playerRecovering: StateFlow<Boolean> = _playerRecovering
+
     private val _playerFailure = MutableStateFlow<PlaybackFailure?>(null)
     /** A failure the player itself detected (seek, sync, a step of a restart). */
     val playerFailure: StateFlow<PlaybackFailure?> = _playerFailure
@@ -1254,15 +1290,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         ensureSubtitleOptions(s)
         applySubtitle(p, s, _subtitleChoice.value)
         val startPts = s.info.startTimeUs + playerStartUs
+        val startPaused = playerStartPaused
         playerStartUs = 0
-        p.start(audioPlan, stream.index, startPts)
+        playerStartPaused = false
+        p.start(audioPlan, stream.index, startPts, paused = startPaused)
         DiagnosticsLog.i(
             "player", "Playing",
             mapOf(
                 "audio" to "${stream.codecKey.label} via ${audioPlan.mode.label}",
                 "video" to (v?.let { "${it.codec} ${it.width}x${it.height}" } ?: "none"),
                 "display" to (_displayStatus.value ?: "-"),
-                "startUs" to startPts, "audioDelayMs" to _audioDelayMs.value, "chapters" to s.info.chapters.size,
+                "startUs" to startPts, "paused" to startPaused, "audioDelayMs" to _audioDelayMs.value, "chapters" to s.info.chapters.size,
             ),
         )
     }
@@ -1275,6 +1313,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         _videoStats.value = null
         _playerPhase.value = null
         _playerFailure.value = null
+        _playerRecovering.value = false
         _playerWarning.value = null
         _clockDriftPpm.value = null
         engine?.videoStarved = { false }

@@ -196,10 +196,14 @@ class AudioEngine(private val session: EngineSession) {
             }
             // Fire OS refuses bitstream tracks while HDMI audio isn't negotiated (TV or receiver in
             // standby, input switched away, just after a display mode change): a routing limitation.
-            val routing = direct == false && p.mode != ConcreteMode.PCM
+            // It also refuses them for a moment while it rebuilds the HDMI output (the app coming back
+            // from the background, with a display mode switch), even though it still reports the
+            // format as supported: also a routing limitation, which the Player retries.
+            val routing = direct != null && p.mode != ConcreteMode.PCM
             fail(
                 if (routing) FailureCategory.ROUTING else FailureCategory.AUDIO_INIT,
-                (if (routing) "HDMI audio output refuses ${p.encodingName} right now (TV/receiver off or in standby, or HDMI re-negotiating). " else "") +
+                (if (routing) "HDMI audio output refuses ${p.encodingName} right now (TV/receiver off or in standby, or HDMI re-negotiating" +
+                    (if (direct == true) "; Fire OS reports the format as supported, so its HDMI output is probably being rebuilt" else "") + "). " else "") +
                     "AudioTrack rejected ${p.encodingName} @ ${p.sampleRate} Hz ${AudioEncodings.channelMaskName(p.channelMask)}: $lastErr. " +
                     "isDirectPlaybackSupported=$direct, getMinBufferSize=$minBuf",
             )

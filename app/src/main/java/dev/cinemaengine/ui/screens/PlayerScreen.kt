@@ -106,7 +106,8 @@ fun PlayerScreen(vm: AppViewModel) {
             now = System.currentTimeMillis()
         }
     }
-    val failure = error ?: playerFailure?.toString() ?: status.failure?.toString() ?: video?.failure?.toString()
+    val recovering by vm.playerRecovering.collectAsState()
+    val failure = error ?: playerFailure?.takeUnless { recovering }?.toString() ?: status.failure?.takeUnless { recovering }?.toString() ?: video?.failure?.toString()
     val paused = status.state == AudioEngine.State.PAUSED
     // Back hides the controls, even while paused; any other key brings them back.
     var dismissed by remember { mutableStateOf(false) }
@@ -348,8 +349,8 @@ private fun TransportOverlay(
         val details by vm.plex.details.collectAsState()
         val server by vm.plex.server.collectAsState()
         val selectedAudio by vm.selected.collectAsState()
-        val film = plexKey?.let { details[it] }?.takeIf { it.full }
         val playerVideo by vm.playerVideo.collectAsState()
+        val film = plexKey?.let { details[it] }?.takeIf { it.full }
         if (showTitle) Row(verticalAlignment = Alignment.Bottom) {
             Column(Modifier.weight(1f)) {
                 TitleLogo(server, film?.item?.logo.orEmpty(), vm.sourceName, Modifier.padding(bottom = 4.dp).height(64.dp).fillMaxWidth(0.4f)) {

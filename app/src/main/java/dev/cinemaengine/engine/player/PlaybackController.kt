@@ -43,6 +43,15 @@ class PlaybackController(
         const val HEALTH_LOG_MS = 30_000L
         const val MAX_AUDIO_DELAY_MS = 1_000
         const val CLOCK_RATE_WARN_PPM = 1_000.0
+        /** Automatic restarts after Fire OS takes the HDMI audio output away (app sent to the background and back, HDMI re-sync). */
+        const val MAX_ROUTING_RECOVERIES = 3
+        const val ROUTING_RECOVERY_DELAY_MS = 1_500L
+        /** Playing this long without losing the output again gives the full number of recoveries back. */
+        const val ROUTING_RECOVERY_RESET_MS = 30_000L
+        /** The decoder showing no picture this long (sound playing, data queued) restarts playback where it is. */
+        const val VIDEO_STALL_RESTART_S = 5
+        const val MAX_VIDEO_STALL_RESTARTS = 2
+        const val VIDEO_STALL_WINDOW_MS = 10 * 60_000L
     }
 
     /** What playback is waiting for right now, with elapsed time and limit; null when nothing. */
@@ -86,6 +95,17 @@ class PlaybackController(
     @Volatile var positionUs: Long = -1
         private set
 
+    /** Whether the user wants the film paused; kept across a restart (the app coming back, Retry). */
+    @Volatile var wantsPaused: Boolean = false
+        private set
+
+    /** True while the controller is restarting after the HDMI audio output went away (the screen hides that failure meanwhile). */
+    @Volatile var recoveringAudio: Boolean = false
+        private set
+    private val videoStallRestartsMs = ArrayDeque<Long>()
+    private var routingRecoveries = 0
+    private var lastRoutingRecoveryMs = 0L
+
     /** Target of a seek in progress, so repeated presses add up. */
     @Volatile private var pendingSeekUs: Long = -1
 
@@ -119,19 +139,24 @@ class PlaybackController(
     // ------------------------------------------------------------------ operations
 
     /** Prepares audio and video and starts at [startPtsUs] (stream clock; <= start = from the beginning). */
-    fun start(plan: OutputPlan, streamIndex: Int, startPtsUs: Long) = launchOp("start") {
+    fun start(plan: OutputPlan, streamIndex: Int, startPtsUs: Long, paused: Boolean = false) = launchOp("start") {
         audioPlan = plan
         audioStream = streamIndex
-        if (!prepareEngines()) return@launchOp
+        positionUs = startPtsUs.coerceAtLeast(startTimeUs)
+        wantsPaused = paused
+        if (!prepareEngines()) {
+            startWatch()  // an output lost while being prepared is recovered there
+            return@launchOp
+        }
         // Right after open the reader is at the start already; only seek for a later start.
-        restartAtLocked(startPtsUs.coerceAtLeast(startTimeUs), paused = false, seek = startPtsUs > startTimeUs)
+        restartAtLocked(startPtsUs.coerceAtLeast(startTimeUs), paused = paused, seek = startPtsUs > startTimeUs)
         startWatch()
     }
 
     fun pauseResume() {
         when (audio.status.value.state) {
-            AudioEngine.State.PAUSED -> audio.resume()
-            AudioEngine.State.PLAYING, AudioEngine.State.BUFFERING -> audio.pause()
+            AudioEngine.State.PAUSED -> { wantsPaused = false; audio.resume() }
+            AudioEngine.State.PLAYING, AudioEngine.State.BUFFERING -> { wantsPaused = true; audio.pause() }
             else -> Unit
         }
     }
@@ -180,18 +205,39 @@ class PlaybackController(
     }
 
     /** After a failure: rebuild the engines and continue from the last position. */
-    fun retry() = launchOp("retry") {
+    fun retry() = launchOp("retry") { retryLocked() }
+
+    private suspend fun retryLocked() {
         val reader = runCatching { JSONObject(NativeBridge.stats(session.handle)).optJSONObject("reader") }.getOrNull()
         if (reader?.optString("state") == "aborted") {
             fail(FailureCategory.NETWORK, "The source was aborted after a blocked network read; go back and open the film again")
-            return@launchOp
+            return
         }
         DiagnosticsLog.i("player", "Retrying from ${fmt(positionUs - startTimeUs)}")
         _failure.value = null
         video?.release()
         video = null
-        if (!prepareEngines()) return@launchOp
-        restartAtLocked(positionUs.coerceAtLeast(startTimeUs), paused = false)
+        if (!prepareEngines()) return
+        restartAtLocked(positionUs.coerceAtLeast(startTimeUs), paused = wantsPaused)
+    }
+
+    /**
+     * Fire OS tears the HDMI audio output down when the app goes to the background, and can do it
+     * again while it rebuilds the output as the app comes back (the new AudioTrack dies before any
+     * byte is written). Restart from the last position a bounded number of times before reporting it.
+     */
+    private suspend fun recoverRouting(attempt: Int) {
+        recoveringAudio = true
+        try {
+            val waitMs = ROUTING_RECOVERY_DELAY_MS * attempt
+            DiagnosticsLog.w("player", "The HDMI audio output went away; restarting from ${fmt(positionUs - startTimeUs)}",
+                mapOf("attempt" to attempt, "of" to MAX_ROUTING_RECOVERIES, "waitMs" to waitMs))
+            _phase.value = "The HDMI audio output went away; reconnecting in ${waitMs / 1000.0} s (attempt $attempt of $MAX_ROUTING_RECOVERIES)…"
+            delay(waitMs)
+            lock.withLock { if (!released) retryLocked() }
+        } finally {
+            recoveringAudio = false
+        }
     }
 
     fun release() {
@@ -267,6 +313,7 @@ class PlaybackController(
             DiagnosticsLog.i("player", "Seek", mapOf("targetUs" to targetUs, "ms" to System.currentTimeMillis() - t0, "paused" to paused))
         }
         positionUs = targetUs
+        wantsPaused = paused
         if (pendingSeekUs == targetUs) pendingSeekUs = -1
         if (v != null) {
             v.start(prerollUntilUs = if (fromStart) -1 else targetUs)
@@ -309,6 +356,36 @@ class PlaybackController(
                 val now = System.currentTimeMillis()
                 val clock = audio.clockUs()
                 if (clock >= 0) positionUs = clock
+
+                // The HDMI audio output was taken away: restart a few times before showing the failure.
+                val outputLost = (st.state == AudioEngine.State.FAILED && st.failure?.category == FailureCategory.ROUTING && _failure.value == null) ||
+                    _failure.value?.category == FailureCategory.ROUTING  // lost while being prepared
+                if (outputLost && routingRecoveries < MAX_ROUTING_RECOVERIES) {
+                    routingRecoveries++
+                    lastRoutingRecoveryMs = now
+                    recoverRouting(routingRecoveries)
+                    continue
+                }
+                // The picture froze while the sound plays on and data is queued (seen once on the Fire
+                // TV, with the app's screen stuck too): restart from here, a bounded number of times.
+                val stalled = video?.stalledSeconds ?: 0
+                if (st.state == AudioEngine.State.PLAYING && stalled >= VIDEO_STALL_RESTART_S && _failure.value == null) {
+                    while (videoStallRestartsMs.isNotEmpty() && now - videoStallRestartsMs.first() > VIDEO_STALL_WINDOW_MS) videoStallRestartsMs.removeFirst()
+                    if (videoStallRestartsMs.size < MAX_VIDEO_STALL_RESTARTS) {
+                        videoStallRestartsMs.addLast(now)
+                        DiagnosticsLog.w("player", "The picture froze for $stalled s while the sound played; restarting from ${fmt(positionUs - startTimeUs)}",
+                            mapOf("restart" to videoStallRestartsMs.size, "of" to MAX_VIDEO_STALL_RESTARTS, "windowMin" to VIDEO_STALL_WINDOW_MS / 60_000))
+                        lock.withLock { if (!released) retryLocked() }
+                        continue
+                    } else {
+                        fail(FailureCategory.VIDEO_DECODER, "The picture froze for $stalled s while the sound played, again after $MAX_VIDEO_STALL_RESTARTS restarts in ${VIDEO_STALL_WINDOW_MS / 60_000} minutes")
+                    }
+                }
+                if (routingRecoveries > 0 && (st.state == AudioEngine.State.PLAYING || st.state == AudioEngine.State.PAUSED) &&
+                    now - lastRoutingRecoveryMs > ROUTING_RECOVERY_RESET_MS
+                ) {
+                    routingRecoveries = 0
+                }
 
                 // Clock drift against the system clock while playing steadily.
                 if (st.state == AudioEngine.State.PLAYING && clock >= 0) {

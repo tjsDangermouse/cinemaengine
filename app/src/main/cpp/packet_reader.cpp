@@ -115,10 +115,19 @@ void PacketReader::applyDiscard() {
     }
 }
 
+int64_t PacketReader::spanUsLocked(const Queue& q, int streamIndex) const {
+    AVStream* st = streamIndex >= 0 ? demux_.stream(streamIndex) : nullptr;
+    if (!st) return 0;
+    int64_t a = q.firstPts(), b = q.lastPts();
+    if (a == AV_NOPTS_VALUE || b == AV_NOPTS_VALUE || b < a) return 0;
+    return av_rescale_q(b - a, st->time_base, AV_TIME_BASE_Q);
+}
+
 bool PacketReader::wantMoreLocked() const {
     int64_t total = audioQ_.bytes + videoQ_.bytes;
-    if (total < kSoftLimitBytes) return true;
-    // Over the soft limit, read only for a stream that has nothing queued; the hard limit in run()
+    int64_t ahead = std::max(spanUsLocked(audioQ_, audio_), spanUsLocked(videoQ_, video_));
+    if (total < kSoftLimitBytes && ahead < kMaxAheadUs) return true;
+    // Over a limit, read only for a stream that has nothing queued; the hard limit in run()
     // turns a pathological interleave into a reported error instead of unbounded memory.
     return (audio_ >= 0 && audioQ_.packets.empty()) || (video_ >= 0 && videoQ_.packets.empty());
 }
@@ -465,6 +474,7 @@ std::string PacketReader::statsJson() const {
     j.kv("discardedPackets", discardedPackets_);
     j.kv("peakQueuedBytes", peakBytes_);
     j.kv("softLimitBytes", kSoftLimitBytes);
+    j.kv("maxAheadSec", static_cast<int64_t>(kMaxAheadUs / 1000000));
     j.kv("readsOverSoftLimit", overSoftLimitReads_);
     j.kv("longestReadMs", longestReadUs_ / 1000);
     j.kv("consumerTimeouts", consumerTimeouts_);

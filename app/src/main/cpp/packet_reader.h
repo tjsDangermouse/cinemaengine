@@ -13,7 +13,8 @@
 // One reader thread per session. It owns av_read_frame once started and sorts packets of the
 // selected audio and video streams into two queues; every other stream is discarded by FFmpeg.
 //
-// Bounds: the reader pauses when both queues together hold kSoftLimitBytes, unless a selected
+// Bounds: the reader pauses when both queues together hold kSoftLimitBytes, or either holds
+// kMaxAheadUs of playing time, unless a selected
 // stream's queue is empty (then it keeps reading, so a large interleave can never block the other
 // stream), up to kHardLimitBytes, which is reported as an error rather than growing further.
 class PacketReader {
@@ -23,6 +24,10 @@ public:
     // memory; the Fire TV Stick 4K Plus had ~500 MB available during playback.
     static constexpr int64_t kSoftLimitBytes = 128LL * 1024 * 1024;
     static constexpr int64_t kHardLimitBytes = 224LL * 1024 * 1024;
+    // And no more than 50 s ahead (as ExoPlayer's default): an 8 Mb/s film otherwise held 128 MB
+    // (8 minutes) for the whole film, memory the Fire TV (1.7 GB, ~45 MB free) needed: system_server
+    // stalled under memory pressure late in long films. A UHD remux still reaches the byte limit first.
+    static constexpr int64_t kMaxAheadUs = 50LL * 1000 * 1000;
 
     // take() results besides 0 (packet delivered) and AVERROR_EOF.
     static constexpr int kTimeout = -1000;  // nothing arrived within the wait
@@ -77,6 +82,7 @@ private:
     void endReposition();
     void run();
     bool wantMoreLocked() const;
+    int64_t spanUsLocked(const Queue& q, int streamIndex) const;  // playing time queued, 0 if unknown
     Queue* queueFor(int streamIndex);
     const Queue* queueFor(int streamIndex) const;
     int64_t ptsUs(const AVPacket* p) const;

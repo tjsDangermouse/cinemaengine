@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -232,7 +233,7 @@ fun PillButton(
         ),
         scale = ClickableSurfaceDefaults.scale(focusedScale = 1.05f),
     ) {
-        Row(Modifier.fillMaxSize().padding(horizontal = if (text.isEmpty()) 12.dp else 22.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxHeight().padding(horizontal = if (text.isEmpty()) 12.dp else 22.dp), verticalAlignment = Alignment.CenterVertically) {
             if (icon != null) Icon(icon, contentDescription = text.ifEmpty { null }, modifier = Modifier.size(24.dp))
             if (text.isNotEmpty()) {
                 Text(

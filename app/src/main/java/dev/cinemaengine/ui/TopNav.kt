@@ -49,13 +49,14 @@ val ScreenStart = 32.dp
  * Logo, tabs and clock across the top of the top-level screens. The current tab is a filled
  * accent pill; the focused tab has an accent outline. Up from the content lands on the current tab.
  * Library and Collections need a connected server and are left out without one.
+ * [selectedFocus], if given, is attached to the current tab so a screen can start with the focus there.
  */
 @Composable
-fun TopNav(vm: AppViewModel, selected: NavTab?, modifier: Modifier = Modifier, showTabs: Boolean = true) {
+fun TopNav(vm: AppViewModel, selected: NavTab?, modifier: Modifier = Modifier, showTabs: Boolean = true, selectedFocus: FocusRequester? = null) {
     val server by vm.plex.server.collectAsState()
     val home by vm.plex.home.collectAsState()
     val tabs = if (server != null && home.sections.any { it.supported }) NavTab.entries else listOf(NavTab.HOME, NavTab.SETTINGS)
-    val requesters = remember(tabs) { tabs.associateWith { FocusRequester() } }
+    val requesters = remember(tabs, selected, selectedFocus) { tabs.associateWith { if (it == selected && selectedFocus != null) selectedFocus else FocusRequester() } }
     val current = requesters[selected]
     Row(
         modifier.fillMaxWidth().padding(start = ScreenStart, end = 28.dp, top = 14.dp).height(40.dp),

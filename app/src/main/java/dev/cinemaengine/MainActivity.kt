@@ -27,6 +27,7 @@ import dev.cinemaengine.ui.CinemaTheme
 import dev.cinemaengine.ui.QuitDialog
 import dev.cinemaengine.ui.Screen
 import dev.cinemaengine.ui.screens.AddServerScreen
+import dev.cinemaengine.ui.screens.SplashScreen
 import dev.cinemaengine.ui.screens.CapabilitiesScreen
 import dev.cinemaengine.ui.screens.DashboardScreen
 import dev.cinemaengine.ui.screens.PlayerScreen
@@ -105,6 +106,12 @@ class MainActivity : ComponentActivity() {
         BackHandler { if (!vm.back()) confirmQuit = true }
         if (confirmQuit) QuitDialog(onQuit = { confirmQuit = false; finish() }, onStay = { confirmQuit = false })
 
+        // At start-up, until the last Plex server's home is ready (or the wait gives up).
+        val startingUp by vm.plex.startingUp.collectAsState()
+        if (startingUp && screen == Screen.Home) {
+            SplashScreen(vm)
+            return
+        }
         if (screen == Screen.Player) {
             PlayerScreen(vm)  // full screen, no header
             return

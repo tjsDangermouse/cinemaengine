@@ -254,7 +254,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     init {
         DiagnosticsLog.i("app", "CinemaEngine started", mapOf("ffmpeg" to ffmpegInfo))
         refreshCapabilities()
-        plex.refreshServers()
+        plex.startUp()
         discoverServers()
         viewModelScope.launch {
             var tick = 0

@@ -111,13 +111,15 @@ private fun ServerHome(vm: AppViewModel, server: PlexServer, featuredKey: String
         vm.plex.prefetchDetail(h)
     }
     val watch = remember { FocusRequester() }
+    // Home itself (at launch, or back from another tab or screen) starts on the Home tab.
+    val homeTab = remember { FocusRequester() }
     // Closing a panel puts focus back on the icon that opened it; otherwise Watch film has it.
     val versionIcon = remember { FocusRequester() }
     val audioIcon = remember { FocusRequester() }
     val subtitleIcon = remember { FocusRequester() }
     val infoIcon = remember { FocusRequester() }
     var panelWasOpen by remember(server.machineId, featuredKey) { mutableStateOf(false) }
-    val focusTarget = if (!panelWasOpen) (if (spotIndex != null) spotCard else watch) else when (panelStart) {
+    val focusTarget = if (!panelWasOpen) (if (spotIndex != null) spotCard else if (filmPage) watch else homeTab) else when (panelStart) {
         FilmPanelStart.VERSION -> versionIcon
         FilmPanelStart.AUDIO -> audioIcon
         FilmPanelStart.SUBTITLES -> subtitleIcon
@@ -153,7 +155,7 @@ private fun ServerHome(vm: AppViewModel, server: PlexServer, featuredKey: String
         HeroBackdrop(server, hero?.backdropPath, if (filmPage) Modifier.fillMaxSize() else Modifier.fillMaxWidth().height(350.dp))
         // The tab bar stays put; only the hero and the rows below it scroll.
         Column(Modifier.fillMaxSize()) {
-        TopNav(vm, if (filmPage) null else NavTab.HOME) // a film page belongs to no tab
+        TopNav(vm, if (filmPage) null else NavTab.HOME, selectedFocus = homeTab) // a film page belongs to no tab
         LazyColumn(Modifier.fillMaxWidth().weight(1f), state = list, contentPadding = PaddingValues(bottom = 40.dp)) {
             item {
                 Column(Modifier.padding(start = ContentStart, top = if (filmPage) 48.dp else 34.dp, end = 48.dp).width(if (filmPage) 600.dp else 560.dp)) {
@@ -408,11 +410,12 @@ private fun WelcomeHome(vm: AppViewModel) {
     val disc by vm.plex.discovery.collectAsState()
     val connect by vm.plex.connect.collectAsState()
     val first = remember { FocusRequester() }
-    InitialFocus(first, servers.size, account.signedIn, connect?.running)
+    val homeTab = remember { FocusRequester() }
+    InitialFocus(homeTab, servers.size, account.signedIn, connect?.running)
     val now = rememberNow(disc.running || connect?.running == true)
 
     Column(Modifier.fillMaxSize()) {
-        TopNav(vm, NavTab.HOME)
+        TopNav(vm, NavTab.HOME, selectedFocus = homeTab)
         Column(Modifier.padding(start = ContentStart, top = 64.dp, end = 64.dp)) {
             val c = connect
             Text(

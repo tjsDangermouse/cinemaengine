@@ -157,6 +157,41 @@ class PlexController(private val app: Application, private val scope: CoroutineS
         refreshServers()
     }
 
+    // ------------------------------------------------------------------ start-up
+
+    private val _startingUp = MutableStateFlow(false)
+    /**
+     * True from [startUp] until Home has something to show: the last server's rows loaded, the
+     * connection failed, nothing to connect to, or [STARTUP_LIMIT_MS] passed. The splash shows meanwhile.
+     */
+    val startingUp: StateFlow<Boolean> = _startingUp
+    private var startupStartedMs = 0L
+    val startupStarted: Long get() = startupStartedMs
+
+    /** At app start: find the servers and connect the last one, behind the splash. */
+    fun startUp() {
+        startupStartedMs = now()
+        _startingUp.value = true
+        refreshServers()
+        scope.launch {
+            delay(STARTUP_LIMIT_MS)
+            endStartup("timed out after ${STARTUP_LIMIT_MS / 1000} s")
+        }
+    }
+
+    /**
+     * Ends the splash once. Not signed in and no usable server (none found, none answered, or it
+     * needs a sign-in): the sign-in page opens, as long as Home is still the screen.
+     */
+    private fun endStartup(why: String) {
+        if (!_startingUp.compareAndSet(true, false)) return
+        DiagnosticsLog.i("plex", "Start-up finished", mapOf("result" to why, "ms" to now() - startupStartedMs))
+        scope.launch(Dispatchers.Main) {
+            val usable = _server.value != null && _home.value.error == null
+            if (!usable && account.token == null && host.currentScreen() == Screen.Home) startSignIn()
+        }
+    }
+
     // ------------------------------------------------------------------ servers
 
     data class DiscoveryState(
@@ -229,7 +264,10 @@ class PlexController(private val app: Application, private val scope: CoroutineS
     private fun autoConnect(servers: List<PlexServerRecord>) {
         if (_server.value != null || _connect.value?.running == true) return
         val last = account.lastServer
-        val record = servers.firstOrNull { it.machineId == last } ?: servers.singleOrNull()?.takeIf { last == null } ?: return
+        val record = servers.firstOrNull { it.machineId == last } ?: servers.singleOrNull()?.takeIf { last == null } ?: run {
+            endStartup(if (servers.isEmpty()) "no server found" else "no last-used server among ${servers.size}")
+            return
+        }
         DiagnosticsLog.i("plex", "Connecting to the last-used server", mapOf("server" to record.name))
         openServer(record, fromUser = false)
     }
@@ -324,6 +362,7 @@ class PlexController(private val app: Application, private val scope: CoroutineS
                     record.name, running = false, startedMs = _connect.value?.startedMs ?: now(), attempts = attempts,
                     error = if (candidates.isEmpty()) "Plex lists no address for this server." else "None of the server's addresses answered.",
                 )
+                endStartup("could not connect to ${record.name}")
                 return@launch
             }
             val token = record.accessToken ?: account.token
@@ -408,12 +447,14 @@ class PlexController(private val app: Application, private val scope: CoroutineS
                     if (server.signedIn) " The server refused this account's token." else " This server needs a Plex sign-in."
                 } else ""
                 _home.update { it.copy(loading = false, error = "Could not list the libraries: ${message(e)}.$hint") }
+                endStartup("could not list the libraries")
                 return@launch
             }
             val problems = mutableListOf<String>()
             val cw = runCatching { server.continueWatching() }.onFailure { problems += "Continue watching: ${message(it)}" }.getOrDefault(emptyList())
             val ra = runCatching { server.recentlyAdded() }.onFailure { problems += "Recently added: ${message(it)}" }.getOrDefault(emptyList())
             _home.value = HomeState(sections, cw, ra, loading = false, rowProblems = problems)
+            endStartup("home loaded")
         }
     }
 
@@ -753,6 +794,8 @@ class PlexController(private val app: Application, private val scope: CoroutineS
 
     companion object {
         const val GDM_WINDOW_MS = 3_000L
+        /** The longest the start-up splash waits for the last server's home before giving up. */
+        const val STARTUP_LIMIT_MS = 30_000L
         /** For loading notes: the longest a single Plex request can take. */
         const val REQUEST_LIMIT_S = (PlexHttp.CONNECT_TIMEOUT_MS + PlexHttp.READ_TIMEOUT_MS) / 1000
     }

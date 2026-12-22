@@ -61,11 +61,22 @@ std::string SubtitleDecoder::select(int streamIndex) {
 }
 
 int SubtitleDecoder::read(int timeoutMs) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (!ctx_) return PacketReader::kFailed;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!ctx_) return PacketReader::kFailed;
+    }
+    // Wait for a packet without holding mutex_: subtitle packets come seconds apart, and the
+    // audio thread reads statsJson() every 200 ms, so holding it here stalled the audio output
+    // (and with it the picture) for up to timeoutMs at a time. pkt_ is only used by this thread.
     int64_t gen = 0;
     int r = reader_.takeSubtitle(pkt_, timeoutMs, gen);
     if (r != 0) return r;
+    std::lock_guard<std::mutex> lock(mutex_);
+    // The track changed or went off while waiting: this packet is not for the open decoder.
+    if (!ctx_ || pkt_->stream_index != stream_) {
+        av_packet_unref(pkt_);
+        return kNothing;
+    }
     packets_++;
     AVSubtitle sub{};
     int got = 0;

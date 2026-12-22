@@ -19,6 +19,8 @@ public:
     std::string select(int streamIndex);
 
     // Results besides kCue: PacketReader::kTimeout (nothing yet), kAborted, kFailed, AVERROR_EOF.
+    // Waits for the packet without holding mutex_, so statsJson() (read by the audio thread)
+    // never waits behind it. Only one thread may call read().
     static constexpr int kCue = 1;
     static constexpr int kNothing = 0;  // a packet that made no cue (decoder still collecting)
     int read(int timeoutMs);

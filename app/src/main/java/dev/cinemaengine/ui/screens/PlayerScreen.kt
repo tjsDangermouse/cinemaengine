@@ -1,19 +1,28 @@
+@file:OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+
 package dev.cinemaengine.ui.screens
 
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.tv.material3.Text
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -26,6 +35,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -34,33 +44,42 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.tv.material3.Text
 import dev.cinemaengine.engine.audio.AudioEngine
+import dev.cinemaengine.engine.video.VideoConfig
 import dev.cinemaengine.ui.AppViewModel
+import dev.cinemaengine.ui.CinemaIcons
 import dev.cinemaengine.ui.FocusButton
 import dev.cinemaengine.ui.InitialFocus
 import dev.cinemaengine.ui.Palette
+import dev.cinemaengine.ui.PillButton
 import kotlinx.coroutines.delay
 
 private const val OVERLAY_MS = 6000L
 
+/** The panel open over the film, if any. */
+private enum class PlayerPanel { INFO, AUDIO }
+
+/**
+ * Full-screen playback. A key press shows a minimal overlay (title, progress, transport); Info
+ * opens the full diagnostic panel, which stays until closed so it can be read while the film plays.
+ */
 @Composable
 fun PlayerScreen(vm: AppViewModel) {
     val status by vm.status.collectAsState()
     val video by vm.videoStats.collectAsState()
     val pv by vm.playerVideo.collectAsState()
     val error by vm.playerError.collectAsState()
-    val stream by vm.selected.collectAsState()
     val session by vm.session.collectAsState()
-    val display by vm.displayStatus.collectAsState()
     val phase by vm.playerPhase.collectAsState()
     val playerFailure by vm.playerFailure.collectAsState()
-    val warning by vm.playerWarning.collectAsState()
-    val driftPpm by vm.clockDriftPpm.collectAsState()
-    val delayMs by vm.audioDelayMs.collectAsState()
-    var showTracks by remember { mutableStateOf(false) }
+    val stream by vm.selected.collectAsState()
+    var panel by remember { mutableStateOf<PlayerPanel?>(null) }
 
     var lastKeyMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -71,9 +90,10 @@ fun PlayerScreen(vm: AppViewModel) {
         }
     }
     val failure = error ?: playerFailure?.toString() ?: status.failure?.toString() ?: video?.failure?.toString()
-    val overlay = now - lastKeyMs < OVERLAY_MS || status.state != AudioEngine.State.PLAYING || failure != null || phase != null || showTracks
-    val first = remember { FocusRequester() }
-    InitialFocus(first, Unit)
+    val paused = status.state == AudioEngine.State.PAUSED
+    val overlay = now - lastKeyMs < OVERLAY_MS || status.state != AudioEngine.State.PLAYING || failure != null || phase != null
+    val playPause = remember { FocusRequester() }
+    InitialFocus(playPause, overlay)
 
     Box(
         Modifier.fillMaxSize().background(Color.Black).onPreviewKeyEvent { ev ->
@@ -86,10 +106,17 @@ fun PlayerScreen(vm: AppViewModel) {
                 Key.MediaPlayPause, Key.MediaPlay, Key.MediaPause -> { vm.pauseResume(); return@onPreviewKeyEvent true }
                 Key.MediaFastForward -> { vm.seekBy(30_000_000); return@onPreviewKeyEvent true }
                 Key.MediaRewind -> { vm.seekBy(-10_000_000); return@onPreviewKeyEvent true }
-                Key.Back -> if (showTracks) { showTracks = false; return@onPreviewKeyEvent true }
+                Key.Back -> if (panel != null) { panel = null; return@onPreviewKeyEvent true }
             }
-            // While the overlay is hidden, the first key press only shows it (Back still goes back).
-            hidden && ev.key != Key.Back
+            if (hidden && panel == null) {
+                // Overlay hidden: Left and Right skip at once; any other key (but Back) only shows the overlay.
+                when (ev.key) {
+                    Key.DirectionLeft -> { vm.seekBy(-10_000_000); return@onPreviewKeyEvent true }
+                    Key.DirectionRight -> { vm.seekBy(30_000_000); return@onPreviewKeyEvent true }
+                }
+                return@onPreviewKeyEvent ev.key != Key.Back
+            }
+            false
         },
     ) {
         val cfg = pv?.first
@@ -108,102 +135,287 @@ fun PlayerScreen(vm: AppViewModel) {
             modifier = Modifier.align(Alignment.Center).aspectRatio(aspect),
         )
 
-        Column(
-            Modifier.align(Alignment.BottomStart).fillMaxWidth().alpha(if (overlay) 1f else 0f)
-                .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xE6000000))))
-                .padding(horizontal = 48.dp, vertical = 28.dp),
-        ) {
-            Text(vm.sourceName, fontSize = 22.sp, color = Palette.Text)
-            val startUs = session?.info?.startTimeUs ?: 0
-            val posPts = status.positionUs.takeIf { it >= 0 } ?: status.lastWrittenPtsUs
-            val pos = formatDuration((posPts - startUs).coerceAtLeast(0))
-            val dur = formatDuration(session?.info?.durationUs ?: -1)
-            val state = when (status.state) {
-                AudioEngine.State.BUFFERING -> "buffering ${(now - status.bufferingSinceMs).coerceAtLeast(0) / 1000} of ${AudioEngine.STARVATION_LIMIT_MS / 1000} s" +
-                    status.bufferingDetail.takeIf { it.isNotEmpty() }?.let { ": $it" }.orEmpty()
-                else -> status.state.name.lowercase()
-            }
-            val chapter = if (posPts >= 0) vm.chapterLabel(posPts) else null
+        // What the player is waiting for, in the middle of the screen.
+        val waiting = phase ?: when (status.state) {
+            AudioEngine.State.BUFFERING -> "Buffering…  ${(now - status.bufferingSinceMs).coerceAtLeast(0) / 1000} of ${AudioEngine.STARVATION_LIMIT_MS / 1000} s" +
+                status.bufferingDetail.takeIf { it.isNotEmpty() }?.let { "\n$it" }.orEmpty()
+            AudioEngine.State.STARTING, AudioEngine.State.IDLE -> if (failure == null) "Starting…" else null
+            else -> null
+        }
+        if (waiting != null && failure == null) {
             Text(
-                "$pos / $dur   ·   $state" + (chapter?.let { "   ·   $it" } ?: "") +
-                    (if (status.rebuffers > 0) "   ·   rebuffered ${status.rebuffers}×" else ""),
-                fontSize = 14.sp, color = if (status.state == AudioEngine.State.BUFFERING) Palette.Warn else Palette.Muted,
+                waiting, fontSize = 18.sp, color = Palette.Text,
+                modifier = Modifier.align(Alignment.Center)
+                    .background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(10.dp)).padding(horizontal = 22.dp, vertical = 12.dp),
             )
-            phase?.let { Text(it, fontSize = 14.sp, color = Palette.Warn) }
-            pv?.let { (c, p) ->
-                Text(
-                    "Video: ${c.codec.uppercase()} ${c.width}x${c.height} @ ${"%.3f".format(c.frameRate)} fps  ·  ${p.outputLabel}  ·  ${p.decoderName}",
-                    fontSize = 13.sp, color = Palette.Text,
-                )
-                p.notes.forEach { Text(it, fontSize = 13.sp, color = Palette.Warn) }
-            }
-            video?.let { v ->
-                Text(
-                    "Frames shown ${v.framesRendered}, dropped ${v.framesDropped}" +
-                        (if (v.droppedAtStart > 0) " (${v.droppedAtStart} right after a start or seek)" else "") +
-                        "  ·  decoder output ${v.outputFormat.ifEmpty { "-" }}" +
-                        if (v.waitingForDataMs > 0) "  ·  waiting for data ${v.waitingForDataMs} ms" else "",
-                    fontSize = 13.sp, color = if (v.framesDropped > v.droppedAtStart) Palette.Warn else Palette.Muted,
-                )
-                Text(
-                    if (v.syncFrames > 0) {
-                        "Render times reported by Fire OS (not verified on the TV): picture ${signed(v.syncMeanMs)} ms vs sound clock, ${v.displayLagMs} ms after release (${v.syncFrames} reports)"
-                    } else {
-                        "Render times: none reported by Fire OS yet"
-                    } + (driftPpm?.let { "  ·  audio clock ${signed(it.toLong())} ppm vs system" } ?: ""),
-                    fontSize = 13.sp, color = if (warning != null) Palette.Warn else Palette.Muted,
-                )
-            }
-            display?.let { Text("Display: $it", fontSize = 13.sp, color = Palette.Text) }
-            stream?.let { a ->
-                val plan = status.plan
-                Text(
-                    "Audio: ${a.label}  ·  ${plan?.mode?.label ?: "-"}" + (plan?.let { "  ·  ${it.encodingName} @ ${it.sampleRate} Hz" } ?: ""),
-                    fontSize = 13.sp, color = Palette.Text,
-                )
+        }
+
+        // The Info panel stays up while the controls hide again, so it can be read over the film.
+        if (overlay || panel == PlayerPanel.AUDIO) {
+            TransportOverlay(
+                vm, failure, paused, playPause, showTitle = panel != PlayerPanel.INFO,
+                onPanel = { panel = if (panel == it) null else it }, modifier = Modifier.align(Alignment.BottomStart),
+            )
+        }
+        when (panel) {
+            PlayerPanel.INFO -> InfoPanel(vm, Modifier.align(Alignment.TopEnd))
+            PlayerPanel.AUDIO -> AudioPanel(vm, onDone = { panel = null }, Modifier.align(Alignment.TopEnd))
+            null -> Unit
+        }
+    }
+}
+
+@Composable
+private fun TransportOverlay(
+    vm: AppViewModel,
+    failure: String?,
+    paused: Boolean,
+    playPause: FocusRequester,
+    showTitle: Boolean,
+    onPanel: (PlayerPanel) -> Unit,
+    modifier: Modifier,
+) {
+    val status by vm.status.collectAsState()
+    val session by vm.session.collectAsState()
+    val startUs = session?.info?.startTimeUs ?: 0
+    val durUs = session?.info?.durationUs ?: -1
+    val posPts = status.positionUs.takeIf { it >= 0 } ?: status.lastWrittenPtsUs
+    val posUs = (posPts - startUs).coerceAtLeast(0)
+    val chapters = session?.info?.chapters.orEmpty()
+    val chapter = if (posPts >= 0) vm.chapterLabel(posPts) else null
+
+    Column(
+        modifier.fillMaxWidth()
+            .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xD9000000), Color(0xF2000000))))
+            .padding(start = 64.dp, end = 64.dp, top = 72.dp, bottom = 36.dp),
+    ) {
+        if (showTitle) Row(verticalAlignment = Alignment.Bottom) {
+            Text(vm.sourceName, fontSize = 24.sp, fontWeight = FontWeight.Light, color = Palette.Text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            chapter?.let { Text(it, fontSize = 14.sp, color = Palette.Muted, maxLines = 1, modifier = Modifier.padding(start = 16.dp)) }
+        }
+        Spacer(Modifier.height(14.dp))
+        ProgressBar(
+            fraction = if (durUs > 0) posUs.toFloat() / durUs else 0f,
+            marks = if (durUs > 0) chapters.map { ((it.startUs - startUs).toFloat() / durUs) }.filter { it > 0.002f && it < 0.998f } else emptyList(),
+        )
+        Row(Modifier.fillMaxWidth().padding(top = 6.dp)) {
+            Text(formatClock(posUs), fontSize = 13.sp, color = Palette.Text.copy(alpha = 0.8f))
+            Spacer(Modifier.weight(1f))
+            val state = when {
+                status.rebuffers > 0 -> "rebuffered ${status.rebuffers}×   ·   "
+                else -> ""
             }
             Text(
-                "Audio delay ${signed(delayMs.toLong())} ms (positive = sound later)  ·  What reaches the TV and Denon is shown on their own displays; the app can't confirm it.",
-                fontSize = 12.sp, color = Palette.Muted,
+                state + if (durUs > 0) "−" + formatClock((durUs - posUs).coerceAtLeast(0)) else "",
+                fontSize = 13.sp, color = if (status.rebuffers > 0) Palette.Warn else Palette.Text.copy(alpha = 0.8f),
             )
-            warning?.let { Text(it, fontSize = 14.sp, color = Palette.Warn, modifier = Modifier.padding(top = 6.dp)) }
-            failure?.let { Text(it, fontSize = 14.sp, color = Palette.Bad, modifier = Modifier.padding(top = 6.dp)) }
-            val chapters = session?.info?.chapters.orEmpty()
-            Row(Modifier.padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FocusButton(if (status.state == AudioEngine.State.PAUSED) "Play" else "Pause", { vm.pauseResume() }, Modifier.focusRequester(first))
-                FocusButton("-10 s", { vm.seekBy(-10_000_000) })
-                FocusButton("+30 s", { vm.seekBy(30_000_000) })
-                FocusButton("+10 min", { vm.seekBy(600_000_000) })
-                if (chapters.isNotEmpty()) {
-                    FocusButton("Previous chapter", { vm.previousChapter() })
-                    FocusButton("Next chapter", { vm.nextChapter() })
+        }
+        failure?.let {
+            Text(it, fontSize = 15.sp, color = Palette.Bad, maxLines = 3, modifier = Modifier.padding(top = 10.dp))
+        }
+        Row(Modifier.padding(top = 16.dp).focusGroup(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (chapters.isNotEmpty()) PillButton("", { vm.previousChapter() }, icon = CinemaIcons.SkipPrevious)
+            PillButton("", { vm.seekBy(-10_000_000) }, icon = CinemaIcons.Rewind)
+            PillButton(
+                "", { vm.pauseResume() }, Modifier.focusRequester(playPause),
+                icon = if (paused) CinemaIcons.Play else CinemaIcons.Pause, primary = true,
+            )
+            PillButton("", { vm.seekBy(30_000_000) }, icon = CinemaIcons.Forward)
+            if (chapters.isNotEmpty()) PillButton("", { vm.nextChapter() }, icon = CinemaIcons.SkipNext)
+            Spacer(Modifier.width(24.dp))
+            if (failure != null) PillButton("Retry from here", { vm.retryPlayer() }, primary = true)
+            Spacer(Modifier.weight(1f))
+            PillButton("Audio", { onPanel(PlayerPanel.AUDIO) }, icon = CinemaIcons.Audio)
+            PillButton("Info", { onPanel(PlayerPanel.INFO) }, icon = CinemaIcons.Info)
+            PillButton("", { vm.back() }, icon = CinemaIcons.Stop)
+        }
+        Text(
+            "Left / Right skip back 10 s and forward 30 s while the controls are hidden.",
+            fontSize = 12.sp, color = Palette.Muted.copy(alpha = 0.8f), modifier = Modifier.padding(top = 12.dp),
+        )
+    }
+}
+
+@Composable
+private fun ProgressBar(fraction: Float, marks: List<Float>) {
+    BoxWithConstraints(Modifier.fillMaxWidth().height(6.dp)) {
+        val w = maxWidth
+        Box(Modifier.fillMaxSize().background(Palette.Text.copy(alpha = 0.18f), RoundedCornerShape(3.dp)))
+        Box(Modifier.fillMaxHeight().fillMaxWidth(fraction.coerceIn(0f, 1f)).background(Palette.Accent, RoundedCornerShape(3.dp)))
+        marks.forEach { m ->
+            Box(Modifier.offset(x = w * m).width(2.dp).fillMaxHeight().background(Color.Black.copy(alpha = 0.7f)))
+        }
+    }
+}
+
+private fun formatClock(us: Long): String {
+    val s = us / 1_000_000
+    return if (s >= 3600) "%d:%02d:%02d".format(s / 3600, (s / 60) % 60, s % 60) else "%d:%02d".format(s / 60, s % 60)
+}
+
+private fun signed(v: Long): String = if (v > 0) "+$v" else v.toString()
+
+/** Side panel over the top-right of the film. */
+@Composable
+private fun SidePanel(title: String, modifier: Modifier, content: @Composable () -> Unit) {
+    Column(
+        modifier.padding(top = 36.dp, end = 40.dp).width(470.dp)
+            .background(Color(0xE60A0908), RoundedCornerShape(12.dp))
+            .padding(horizontal = 22.dp, vertical = 18.dp)
+            .verticalScroll(rememberScrollState()),
+    ) {
+        Text(title, fontSize = 20.sp, fontWeight = FontWeight.Light, color = Palette.Text, modifier = Modifier.padding(bottom = 8.dp))
+        content()
+    }
+}
+
+@Composable
+private fun InfoHeading(text: String) {
+    Text(text.uppercase(), fontSize = 11.sp, letterSpacing = 1.4.sp, color = Palette.Accent, modifier = Modifier.padding(top = 10.dp, bottom = 3.dp))
+}
+
+@Composable
+private fun InfoRow(label: String, value: String, color: Color = Palette.Text) {
+    Row(Modifier.padding(vertical = 1.dp)) {
+        Text(label, fontSize = 12.sp, color = Palette.Muted, modifier = Modifier.width(118.dp))
+        Text(value, fontSize = 12.sp, lineHeight = 16.sp, color = color)
+    }
+}
+
+@Composable
+private fun InfoNote(text: String, color: Color = Palette.Warn) {
+    Text(text, fontSize = 11.sp, lineHeight = 15.sp, color = color, modifier = Modifier.padding(top = 2.dp))
+}
+
+/**
+ * Everything the brief asks the overlay to show, split into what the app requested and measured,
+ * and the HDMI output, which only the TV's and the Denon's own displays can confirm.
+ */
+@Composable
+private fun InfoPanel(vm: AppViewModel, modifier: Modifier) {
+    val status by vm.status.collectAsState()
+    val video by vm.videoStats.collectAsState()
+    val pv by vm.playerVideo.collectAsState()
+    val stream by vm.selected.collectAsState()
+    val display by vm.displayStatus.collectAsState()
+    val warning by vm.playerWarning.collectAsState()
+    val driftPpm by vm.clockDriftPpm.collectAsState()
+    val delayMs by vm.audioDelayMs.collectAsState()
+    val net by vm.network.collectAsState()
+    val records by vm.store.records.collectAsState()
+
+    // Two columns across the top, clear of the transport controls below.
+    Column(
+        modifier.padding(top = 24.dp, start = 48.dp, end = 48.dp).fillMaxWidth()
+            .background(Color(0xE60A0908), RoundedCornerShape(12.dp))
+            .padding(horizontal = 22.dp, vertical = 14.dp),
+    ) {
+        Row(verticalAlignment = Alignment.Bottom) {
+            Text("Playback information", fontSize = 18.sp, fontWeight = FontWeight.Light, color = Palette.Text)
+            Text("   requested and measured by the app", fontSize = 12.sp, color = Palette.Muted)
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(32.dp)) {
+            Column(Modifier.weight(1f)) {
+                InfoHeading("Video")
+                pv?.let { (c, p) ->
+                    InfoRow("Source", "${c.codec.uppercase()}  ${c.width}×${c.height}  @ ${"%.3f".format(c.frameRate)} fps")
+                    InfoRow("Source HDR", c.dvProfile?.let { "Dolby Vision P$it" + (if (it == 7) " (${c.dvP7El ?: "EL unknown"})" else "") } ?: when (c.colorTransfer) {
+                        VideoConfig.AVCOL_TRC_SMPTE2084 -> "HDR10 (PQ)"
+                        VideoConfig.AVCOL_TRC_ARIB_STD_B67 -> "HLG"
+                        else -> "SDR"
+                    })
+                    InfoRow("Requested output", p.outputLabel)
+                    InfoRow("Decoder", p.decoderName)
+                    p.notes.forEach { InfoNote(it) }
+                } ?: InfoRow("Video", "none")
+                video?.let { v ->
+                    InfoRow("Decoder output", v.outputFormat.ifEmpty { "–" })
+                    InfoRow(
+                        "Frames", "${v.framesRendered} shown, ${v.framesDropped} dropped" + if (v.droppedAtStart > 0) " (${v.droppedAtStart} at a start or seek)" else "",
+                        if (v.framesDropped > v.droppedAtStart) Palette.Warn else Palette.Text,
+                    )
                 }
-                if (failure != null) FocusButton("Retry from here", { vm.retryPlayer() })
-                FocusButton("Stop", { vm.back() })
+                display?.let { InfoRow("Display mode", it) }
+                InfoHeading("Sync")
+                video?.let { v ->
+                    InfoRow(
+                        "Picture vs sound",
+                        if (v.syncFrames > 0) "${signed(v.syncMeanMs)} ms (Fire OS render reports, not verified on the TV)" else "no render reports yet",
+                        if (warning != null) Palette.Warn else Palette.Text,
+                    )
+                }
+                driftPpm?.let { InfoRow("Audio clock", "${signed(it.toLong())} ppm vs system") }
+                InfoRow("Audio delay", "${signed(delayMs.toLong())} ms (positive = sound later)")
+                warning?.let { InfoNote(it) }
             }
-            Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                val tracks = session?.info?.audio.orEmpty()
-                if (tracks.size > 1) FocusButton(if (showTracks) "Hide audio tracks" else "Audio track…", { showTracks = !showTracks }, selected = showTracks)
-                FocusButton("Delay -10 ms", { vm.adjustAudioDelay(-10) })
-                FocusButton("Delay +10 ms", { vm.adjustAudioDelay(10) })
-                if (delayMs != 0) FocusButton("Delay 0", { vm.adjustAudioDelay(-delayMs) })
-            }
-            if (showTracks) {
-                Row(Modifier.padding(top = 8.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    session?.info?.audio.orEmpty().forEach { a ->
-                        FocusButton(
-                            a.label,
-                            {
-                                showTracks = false
-                                vm.switchAudioTrack(a)
-                            },
-                            selected = a.index == stream?.index,
-                        )
+            Column(Modifier.weight(1f)) {
+                InfoHeading("Audio")
+                stream?.let { a -> InfoRow("Source", a.label) }
+                status.plan?.let { plan ->
+                    InfoRow("Output method", plan.mode.label)
+                    InfoRow("Requested format", "${plan.encodingName}  ·  ${plan.sampleRate} Hz  ·  ${plan.channelCount} ch")
+                    plan.notes.forEach { InfoNote(it) }
+                }
+                InfoHeading("Buffer")
+                val reader = status.nativeStats?.optJSONObject("reader")
+                reader?.let { rd ->
+                    val v = if (rd.optInt("videoStream", -1) >= 0) ",  video %.1f s".format(rd.optDouble("videoQueuedSec")) else ""
+                    InfoRow("Read ahead", "audio %.1f s".format(rd.optDouble("audioQueuedSec")) + v)
+                }
+                val needed = net.requiredBps.toDouble()
+                if (net.stats.httpStatus != 0) {
+                    val keepingUp = needed <= 0 || net.recentBps >= needed * 1.1 || status.state != AudioEngine.State.PLAYING
+                    InfoRow(
+                        "Network", "%.1f Mb/s now".format(net.recentBps * 8 / 1e6) + if (needed > 0) ", file needs %.1f".format(needed * 8 / 1e6) else "",
+                        if (keepingUp) Palette.Text else Palette.Warn,
+                    )
+                    if (net.stats.stalls > 0) InfoRow("Read stalls", "${net.stats.stalls}, longest ${net.stats.longestReadMs} ms", Palette.Warn)
+                }
+                InfoRow(
+                    "Rebuffers", "${status.rebuffers}" + if (status.underruns > 0) ",  audio underruns ${status.underruns}" else "",
+                    if (status.rebuffers > 0 || status.underruns > 0) Palette.Warn else Palette.Text,
+                )
+                InfoHeading("HDMI output (verified only on the TV and Denon)")
+                stream?.let { a ->
+                    val reading = remember(records, a.codecKey) { vm.store.modeBReading(a.codecKey) }
+                    if (reading != null) {
+                        val date = java.text.SimpleDateFormat("d MMM yyyy", java.util.Locale.UK).format(java.util.Date(reading.timeMs))
+                        InfoRow("Denon, earlier", "${reading.receiverFormat.label} for ${a.codecKey.label} ($date, test bench)")
+                    } else {
+                        InfoRow("Denon, earlier", "no reading saved for ${a.codecKey.label}")
                     }
                 }
+                InfoNote("The app can't see what leaves the HDMI port: the LG's info display shows the picture format, the Denon's the audio.", Palette.Muted)
             }
         }
     }
 }
 
-private fun signed(v: Long): String = if (v > 0) "+$v" else v.toString()
+/** Audio track and lip-sync delay. */
+@Composable
+private fun AudioPanel(vm: AppViewModel, onDone: () -> Unit, modifier: Modifier) {
+    val session by vm.session.collectAsState()
+    val stream by vm.selected.collectAsState()
+    val delayMs by vm.audioDelayMs.collectAsState()
+    val first = remember { FocusRequester() }
+    InitialFocus(first, Unit)
+    SidePanel("Audio", modifier.focusProperties { exit = { FocusRequester.Cancel } }.focusGroup()) {
+        val tracks = session?.info?.audio.orEmpty()
+        var taken = false
+        tracks.forEach { a ->
+            val sel = a.index == stream?.index
+            FocusButton(
+                a.label, { if (!sel) vm.switchAudioTrack(a); onDone() },
+                Modifier.fillMaxWidth().padding(vertical = 3.dp).then(if (sel && !taken) { taken = true; Modifier.focusRequester(first) } else Modifier),
+                selected = sel,
+            )
+        }
+        InfoHeading("Lip sync")
+        Text("Audio delay ${signed(delayMs.toLong())} ms (positive = sound later)", fontSize = 14.sp, color = Palette.Text)
+        Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FocusButton("−10 ms", { vm.adjustAudioDelay(-10) }, if (!taken) Modifier.focusRequester(first).also { taken = true } else Modifier)
+            FocusButton("+10 ms", { vm.adjustAudioDelay(10) })
+            if (delayMs != 0) FocusButton("Reset", { vm.adjustAudioDelay(-delayMs) })
+        }
+    }
+}

@@ -777,6 +777,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (e.status.value.state == AudioEngine.State.PAUSED) e.resume() else e.pause()
     }
 
+    /** Seeks the Player to [ptsUs] in the stream's clock (the timeline's scrub target). */
+    fun seekTo(ptsUs: Long) {
+        player?.let { it.seekTo(ptsUs); return }
+        engine?.let { dashboardSeek(it, ptsUs) }
+    }
+
     fun seekBy(deltaUs: Long) {
         player?.let { it.seekBy(deltaUs); return }
         val e = engine ?: return

@@ -36,6 +36,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import dev.cinemaengine.ui.Scrub
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
@@ -101,7 +106,48 @@ fun PlayerScreen(vm: AppViewModel) {
     val playPause = remember { FocusRequester() }
     val audioButton = remember { FocusRequester() }
     val infoButton = remember { FocusRequester() }
-    InitialFocus(playPause, overlay)
+    val timeline = remember { FocusRequester() }
+    // Left/Right with the controls hidden open them on the timeline, already scrubbing (as Plex does).
+    var openOnTimeline by remember { mutableStateOf(false) }
+    InitialFocus(if (openOnTimeline) timeline else playPause, overlay)
+
+    // ---- timeline scrubbing (see Scrub): positions are relative to the film's start
+    val startUs = session?.info?.startTimeUs ?: 0
+    val durUs = session?.info?.durationUs ?: -1
+    val posUs = ((status.positionUs.takeIf { it >= 0 } ?: status.lastWrittenPtsUs) - startUs).coerceAtLeast(0)
+    var scrubUs by remember { mutableStateOf<Long?>(null) }
+    var scrubRun by remember { mutableStateOf(0) }
+    var scrubLastMs by remember { mutableLongStateOf(0L) }
+    var scrubSerial by remember { mutableLongStateOf(0L) }
+    // After a jump, the bar holds the target until the player has caught up (up to 4 s).
+    var jumpedUs by remember { mutableStateOf<Long?>(null) }
+    var jumpedAtMs by remember { mutableLongStateOf(0L) }
+    fun scrubMove(forward: Boolean, held: Boolean) {
+        val t = System.currentTimeMillis()
+        scrubRun = if (scrubUs != null && (held || t - scrubLastMs < Scrub.RUN_GAP_MS)) scrubRun + 1 else 0
+        scrubUs = Scrub.move(scrubUs ?: posUs, forward, scrubRun, durUs)
+        scrubLastMs = t
+        scrubSerial++
+    }
+    fun scrubCommit() {
+        val target = scrubUs ?: return
+        vm.seekTo(startUs + target)
+        jumpedUs = target
+        jumpedAtMs = System.currentTimeMillis()
+        scrubUs = null
+        scrubRun = 0
+    }
+    fun scrubCancel() {
+        scrubUs = null
+        scrubRun = 0
+    }
+    LaunchedEffect(scrubSerial) {
+        if (scrubUs == null) return@LaunchedEffect
+        delay(Scrub.COMMIT_AFTER_MS)
+        scrubCommit()
+    }
+    val jumpHeld = jumpedUs?.takeIf { now - jumpedAtMs < 4_000 && kotlin.math.abs(posUs - it) > 1_500_000 }
+    val shownUs = scrubUs ?: jumpHeld ?: posUs
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     fun closePanel() {
         val from = panel
@@ -117,9 +163,9 @@ fun PlayerScreen(vm: AppViewModel) {
     // Back, in order: close a panel, then hide the controls, then (nothing showing) stop the film,
     // which the app-wide BackHandler does. Handled here on the key itself: with focus inside a
     // panel, Compose swallows Back before it reaches a BackHandler (seen on the emulator).
-    val backIsOurs = panel != null || (overlay && failure == null)
+    val backIsOurs = scrubUs != null || panel != null || (overlay && failure == null)
     fun onBack() {
-        if (panel != null) closePanel() else {
+        if (scrubUs != null) scrubCancel() else if (panel != null) closePanel() else {
             dismissed = true
             lastKeyMs = 0
         }
@@ -128,6 +174,7 @@ fun PlayerScreen(vm: AppViewModel) {
     // node the remote's keys reach nobody: the screen itself holds focus then.
     val root = remember { FocusRequester() }
     LaunchedEffect(overlay, panel) {
+        if (!overlay) openOnTimeline = false
         if (!overlay && panel != PlayerPanel.AUDIO) {
             androidx.compose.runtime.withFrameNanos { }
             runCatching { root.requestFocus() }
@@ -165,10 +212,13 @@ fun PlayerScreen(vm: AppViewModel) {
                 Key.MediaRewind -> { vm.seekBy(-10_000_000); return@onPreviewKeyEvent true }
             }
             if (hidden && panel == null) {
-                // Overlay hidden: Left and Right skip at once; any other key (but Back) only shows the overlay.
+                // Controls hidden: Left and Right bring them up on the timeline, already moving;
+                // any other key (but Back) only shows them.
                 when (ev.key) {
-                    Key.DirectionLeft -> { vm.seekBy(-10_000_000); return@onPreviewKeyEvent true }
-                    Key.DirectionRight -> { vm.seekBy(30_000_000); return@onPreviewKeyEvent true }
+                    Key.DirectionLeft, Key.DirectionRight -> {
+                        openOnTimeline = true
+                        scrubMove(ev.key == Key.DirectionRight, held = false)
+                    }
                 }
                 return@onPreviewKeyEvent true
             }
@@ -210,6 +260,7 @@ fun PlayerScreen(vm: AppViewModel) {
         if (overlay || panel == PlayerPanel.AUDIO) {
             TransportOverlay(
                 vm, failure, paused, playPause, audioButton, infoButton, showTitle = panel != PlayerPanel.INFO,
+                timeline = TimelineState(timeline, shownUs, posUs, durUs, scrubUs, ::scrubMove, ::scrubCommit),
                 onPanel = { if (panel == it) closePanel() else panel = it }, modifier = Modifier.align(Alignment.BottomStart),
             )
         }
@@ -230,15 +281,16 @@ private fun TransportOverlay(
     audioButton: FocusRequester,
     infoButton: FocusRequester,
     showTitle: Boolean,
+    timeline: TimelineState,
     onPanel: (PlayerPanel) -> Unit,
     modifier: Modifier,
 ) {
     val status by vm.status.collectAsState()
     val session by vm.session.collectAsState()
     val startUs = session?.info?.startTimeUs ?: 0
-    val durUs = session?.info?.durationUs ?: -1
+    val durUs = timeline.durationUs
     val posPts = status.positionUs.takeIf { it >= 0 } ?: status.lastWrittenPtsUs
-    val posUs = (posPts - startUs).coerceAtLeast(0)
+    val posUs = timeline.shownUs
     val chapters = session?.info?.chapters.orEmpty()
     val chapter = if (posPts >= 0) vm.chapterLabel(posPts) else null
 
@@ -251,9 +303,9 @@ private fun TransportOverlay(
             Text(vm.sourceName, fontSize = 24.sp, fontWeight = FontWeight.Light, color = Palette.Text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             chapter?.let { Text(it, fontSize = 14.sp, color = Palette.Muted, maxLines = 1, modifier = Modifier.padding(start = 16.dp)) }
         }
-        Spacer(Modifier.height(14.dp))
-        ProgressBar(
-            fraction = if (durUs > 0) posUs.toFloat() / durUs else 0f,
+        Spacer(Modifier.height(10.dp))
+        Timeline(
+            timeline,
             marks = if (durUs > 0) chapters.map { ((it.startUs - startUs).toFloat() / durUs) }.filter { it > 0.002f && it < 0.998f } else emptyList(),
         )
         Row(Modifier.fillMaxWidth().padding(top = 6.dp)) {
@@ -288,20 +340,82 @@ private fun TransportOverlay(
             PillButton("", { vm.back() }, icon = CinemaIcons.Stop)
         }
         Text(
-            "Left / Right skip back 10 s and forward 30 s while the controls are hidden.",
+            "Timeline: Left / Right to move (hold to go faster), OK to jump there, Back to cancel.",
             fontSize = 12.sp, color = Palette.Muted.copy(alpha = 0.8f), modifier = Modifier.padding(top = 12.dp),
         )
     }
 }
 
+/** What the timeline shows and does; positions are relative to the film's start. */
+private class TimelineState(
+    val requester: FocusRequester,
+    val shownUs: Long,
+    val positionUs: Long,
+    val durationUs: Long,
+    val targetUs: Long?,
+    val move: (forward: Boolean, held: Boolean) -> Unit,
+    val commit: () -> Unit,
+)
+
+/**
+ * The progress bar, focusable as in Plex: focused it thickens and shows its marker; Left/Right
+ * move the target (a time bubble shows where, and how far from now), OK jumps there.
+ */
 @Composable
-private fun ProgressBar(fraction: Float, marks: List<Float>) {
-    BoxWithConstraints(Modifier.fillMaxWidth().height(6.dp)) {
+private fun Timeline(t: TimelineState, marks: List<Float>) {
+    var focused by remember { mutableStateOf(false) }
+    val fraction = if (t.durationUs > 0) (t.shownUs.toFloat() / t.durationUs).coerceIn(0f, 1f) else 0f
+    val played = if (t.durationUs > 0) (t.positionUs.toFloat() / t.durationUs).coerceIn(0f, 1f) else 0f
+    BoxWithConstraints(
+        Modifier.fillMaxWidth().height(56.dp)
+            .focusRequester(t.requester)
+            .onFocusChanged { focused = it.isFocused }
+            .onKeyEvent { ev ->
+                when (ev.key) {
+                    Key.DirectionLeft, Key.DirectionRight -> {
+                        if (ev.type == KeyEventType.KeyDown) t.move(ev.key == Key.DirectionRight, ev.nativeKeyEvent.repeatCount > 0)
+                        true
+                    }
+                    Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
+                        if (ev.type == KeyEventType.KeyDown && t.targetUs != null) t.commit()
+                        true
+                    }
+                    else -> false
+                }
+            }
+            .focusable(),
+    ) {
         val w = maxWidth
-        Box(Modifier.fillMaxSize().background(Palette.Text.copy(alpha = 0.18f), RoundedCornerShape(3.dp)))
-        Box(Modifier.fillMaxHeight().fillMaxWidth(fraction.coerceIn(0f, 1f)).background(Palette.Accent, RoundedCornerShape(3.dp)))
-        marks.forEach { m ->
-            Box(Modifier.offset(x = w * m).width(2.dp).fillMaxHeight().background(Color.Black.copy(alpha = 0.7f)))
+        val barH = if (focused) 8.dp else 5.dp
+        // Bubble with the target time, above the marker, while scrubbing.
+        if (t.targetUs != null) {
+            val bubbleW = 132.dp
+            val x = (w * fraction - bubbleW / 2).coerceIn(0.dp, w - bubbleW)
+            Column(
+                Modifier.offset(x = x).width(bubbleW).align(Alignment.TopStart)
+                    .background(Palette.Accent, RoundedCornerShape(8.dp)).padding(vertical = 3.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text(formatClock(t.targetUs), fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Palette.Background)
+                Text(Scrub.delta(t.targetUs, t.positionUs), fontSize = 11.sp, color = Palette.Background.copy(alpha = 0.8f))
+            }
+        }
+        Box(Modifier.align(Alignment.BottomStart).padding(bottom = 6.dp).fillMaxWidth().height(barH)) {
+            Box(Modifier.fillMaxSize().background(Palette.Text.copy(alpha = if (focused) 0.28f else 0.18f), RoundedCornerShape(4.dp)))
+            // While scrubbing the played part stays where the film is; the target is a lighter run.
+            if (t.targetUs != null && fraction > played) {
+                Box(Modifier.fillMaxHeight().fillMaxWidth(fraction).background(Palette.Accent.copy(alpha = 0.45f), RoundedCornerShape(4.dp)))
+            }
+            Box(Modifier.fillMaxHeight().fillMaxWidth(if (t.targetUs != null) minOf(played, fraction) else fraction).background(Palette.Accent, RoundedCornerShape(4.dp)))
+            marks.forEach { m -> Box(Modifier.offset(x = w * m).width(2.dp).fillMaxHeight().background(Color.Black.copy(alpha = 0.7f))) }
+        }
+        if (focused) {
+            val dot = 20.dp
+            Box(
+                Modifier.align(Alignment.BottomStart).offset(x = (w * fraction - dot / 2).coerceIn(0.dp, w - dot), y = (-6).dp + (dot - barH) / 2)
+                    .size(dot).background(Palette.Accent, androidx.compose.foundation.shape.CircleShape)
+                    .border(2.dp, Palette.Background, androidx.compose.foundation.shape.CircleShape),
+            )
         }
     }
 }

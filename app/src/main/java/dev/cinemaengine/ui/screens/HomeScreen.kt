@@ -22,6 +22,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -85,6 +86,7 @@ private fun ServerHome(vm: AppViewModel, server: PlexServer, featuredKey: String
     val featured = featuredKey?.let { details[it]?.item }
     val hero = focused ?: featured ?: rows.firstOrNull()?.second?.firstOrNull()
     var panelFor by remember(featuredKey) { mutableStateOf<PlexItem?>(null) }
+    var panelOnAudio by remember(featuredKey) { mutableStateOf(false) }
     val heroDetail = hero?.let { details[it.ratingKey] }
     // The badges need the file's streams, which lists don't carry: fetch them once the focus rests.
     LaunchedEffect(hero?.ratingKey) {
@@ -115,7 +117,10 @@ private fun ServerHome(vm: AppViewModel, server: PlexServer, featuredKey: String
                     when {
                         hero != null -> {
                             Hero(hero, heroDetail)
-                            Row(Modifier.padding(top = 20.dp).focusGroup(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                            Row(
+                                Modifier.padding(top = 20.dp).focusGroup(),
+                                horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically,
+                            ) {
                                 val resume = hero.viewOffsetMs?.takeIf { it > 0 }
                                 PillButton(
                                     when {
@@ -128,7 +133,21 @@ private fun ServerHome(vm: AppViewModel, server: PlexServer, featuredKey: String
                                     { vm.plex.playFromHome(hero) }, Modifier.focusRequester(watch),
                                     icon = CinemaIcons.Play, primary = true, enabled = opening == null,
                                 )
-                                PillButton("Details", { if (hero.isPlayable) panelFor = hero else vm.plex.openItem(hero) })
+                                // A film part-way through can start again from the beginning.
+                                if (resume != null && hero.isPlayable) {
+                                    PillButton(
+                                        "", { vm.plex.playFromHome(hero, fromStart = true) },
+                                        icon = CinemaIcons.Restart, compact = true, enabled = opening == null, description = "Play from the start",
+                                    )
+                                }
+                                // Choose the soundtrack before playing: opens the panel on its Audio page.
+                                if (hero.isPlayable) {
+                                    PillButton("", { panelOnAudio = true; panelFor = hero }, icon = CinemaIcons.Audio, compact = true, description = "Audio track")
+                                }
+                                PillButton(
+                                    "", { if (hero.isPlayable) { panelOnAudio = false; panelFor = hero } else vm.plex.openItem(hero) },
+                                    icon = CinemaIcons.Info, compact = true, description = "Details",
+                                )
                             }
                             HeroStatus(opening?.let { o -> "Opening the original file…  %.0f s".format((now - o.startedMs) / 1000.0) },
                                 openFailure?.let { "${it.category.label}: ${it.message}" } ?: heroDetail?.notice?.takeIf { it.startsWith("Not playable") || it.startsWith("Could not") || it.startsWith("Plex lists no") })
@@ -174,7 +193,7 @@ private fun ServerHome(vm: AppViewModel, server: PlexServer, featuredKey: String
                 Column(Modifier.padding(start = ContentStart, top = 16.dp)) { home.rowProblems.forEach { Text(it, fontSize = 13.sp, color = Palette.Warn) } }
             }
         }
-        panelFor?.let { FilmDetailsPanel(vm, it, onClose = { panelFor = null }) }
+        panelFor?.let { FilmDetailsPanel(vm, it, startOnAudio = panelOnAudio, onClose = { panelFor = null }) }
     }
 }
 

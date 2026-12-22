@@ -59,14 +59,17 @@ private fun clock(ms: Long): String {
  * watched state and the audio test bench. Back goes up one page, then closes; focus stays inside.
  */
 @Composable
-fun FilmDetailsPanel(vm: AppViewModel, item: PlexItem, onClose: () -> Unit) {
+fun FilmDetailsPanel(vm: AppViewModel, item: PlexItem, startOnAudio: Boolean = false, onClose: () -> Unit) {
     val details by vm.plex.details.collectAsState()
     val opening by vm.opening.collectAsState()
     val rk = item.ratingKey
     LaunchedEffect(rk) { vm.plex.prefetchDetail(item) }
     val st = details[rk]
-    var page by remember(rk) { mutableStateOf(Page.MAIN) }
-    BackHandler { if (page != Page.MAIN) page = Page.MAIN else onClose() }
+    // Home's Audio button opens straight on the Audio page: there, a choice or Back closes the panel.
+    val home = if (startOnAudio) Page.AUDIO else Page.MAIN
+    var page by remember(rk, startOnAudio) { mutableStateOf(home) }
+    fun up() { if (page != home) page = home else onClose() }
+    BackHandler { up() }
     val first = remember(rk, page) { FocusRequester() }
     InitialFocus(first, rk, page, st?.full)
 
@@ -139,10 +142,16 @@ fun FilmDetailsPanel(vm: AppViewModel, item: PlexItem, onClose: () -> Unit) {
                             subtitle = "The audio test bench: what FFmpeg finds, and the output method chosen by hand",
                         )
                     }
-                    Page.AUDIO -> part?.audio?.forEach { a ->
+                    Page.AUDIO -> if (part == null) {
+                        // Something focusable while the tracks load, so the remote stays in the panel.
+                        OptionRow(
+                            if (st?.error != null) "Could not load the audio tracks" else "Loading the audio tracks…", { up() }, firstMod(),
+                            subtitle = st?.error,
+                        )
+                    } else part.audio.forEach { a ->
                         val sel = a.id == full.audio?.id
                         OptionRow(
-                            a.label, { vm.plex.chooseAudio(rk, a); page = Page.MAIN }, firstMod(sel), selected = sel,
+                            a.label, { vm.plex.chooseAudio(rk, a); if (startOnAudio) onClose() else page = Page.MAIN }, firstMod(sel), selected = sel,
                             subtitle = listOfNotNull(
                                 a.audioFormat, a.bitrateKbps?.let { "$it kb/s" },
                                 if (a.mentionsAtmos) "Atmos named by Plex" else null, if (a.mentionsDtsX) "DTS:X named by Plex" else null,

@@ -295,6 +295,10 @@ fun PillButton(
     enabled: Boolean = true,
     /** The current choice of a group (e.g. the library shown): tinted with the accent. */
     selected: Boolean = false,
+    /** A secondary action beside the main ones (e.g. Restart): shorter, with smaller text. */
+    compact: Boolean = false,
+    /** Read out for an icon-only button (empty [text]). */
+    description: String? = null,
 ) {
     val shape = if (text.isEmpty()) RoundedCornerShape(50) else RoundedCornerShape(9.dp)
     var focused by remember { mutableStateOf(false) }
@@ -303,7 +307,7 @@ fun PillButton(
         onClick = onClick,
         enabled = enabled,
         // Disabled controls are skipped by D-pad navigation instead of trapping focus.
-        modifier = modifier.height(if (primary) 44.dp else 42.dp).focusProperties { canFocus = enabled }.onFocusChanged { focused = it.hasFocus },
+        modifier = modifier.height(if (compact) 34.dp else if (primary) 44.dp else 42.dp).focusProperties { canFocus = enabled }.onFocusChanged { focused = it.hasFocus },
         shape = ClickableSurfaceDefaults.shape(shape),
         colors = ClickableSurfaceDefaults.colors(
             containerColor = if (selected) Palette.Accent.copy(alpha = 0.2f) else Palette.Key,
@@ -319,14 +323,14 @@ fun PillButton(
         scale = ClickableSurfaceDefaults.scale(focusedScale = 1.04f),
     ) {
         Row(
-            Modifier.fillMaxHeight().padding(horizontal = if (text.isEmpty()) 11.dp else if (primary) 28.dp else 24.dp),
+            Modifier.fillMaxHeight().padding(horizontal = if (text.isEmpty()) (if (compact) 8.dp else 11.dp) else if (compact) 14.dp else if (primary) 28.dp else 24.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (icon != null) Icon(icon, contentDescription = text.ifEmpty { null }, modifier = Modifier.size(if (text.isEmpty()) 22.dp else 20.dp))
+            if (icon != null) Icon(icon, contentDescription = text.ifEmpty { description }, modifier = Modifier.size(if (compact) 18.dp else if (text.isEmpty()) 22.dp else 20.dp))
             if (text.isNotEmpty()) {
                 Text(
-                    text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1,
-                    modifier = Modifier.padding(start = if (icon != null) 12.dp else 0.dp),
+                    text, fontSize = if (compact) 14.sp else 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1,
+                    modifier = Modifier.padding(start = if (icon != null) (if (compact) 8.dp else 12.dp) else 0.dp),
                 )
             }
         }

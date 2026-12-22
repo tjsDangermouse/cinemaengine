@@ -2,6 +2,7 @@
 
 package dev.cinemaengine.ui
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.LruCache
@@ -45,43 +46,79 @@ import dev.cinemaengine.provider.plex.PlexItem
 import dev.cinemaengine.provider.plex.PlexServer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+import java.io.File
 
 /**
- * Plex artwork. Images are fetched from their own URL (Plex's image resizer is deliberately not
- * used: CinemaEngine never calls a transcode endpoint) and decoded at reduced size, RGB 565, into
- * a 40 MB memory cache. At most four downloads run at once; failures are remembered so a broken
- * image is not fetched again on every recomposition.
+ * Plex artwork, looked for in three places in turn:
+ *  1. a 40 MB memory cache of decoded pictures (RGB 565, card-sized);
+ *  2. the storage cache ([ArtworkDiskCache], card-sized JPEGs, kept across restarts);
+ *  3. the server: shrunk to card size by Plex's image shrinker ([PlexImageResize]), or, if the
+ *     server can't shrink it, the full-size original, shrunk here.
+ * At most four downloads run at once; storage reads don't wait behind them. Failures are
+ * remembered so a broken image is not fetched again on every recomposition.
  */
 object PlexImages {
     private val cache = object : LruCache<String, ImageBitmap>(40 * 1024) {
         override fun sizeOf(key: String, value: ImageBitmap): Int = (value.width * value.height * 2) / 1024
     }
     private val failed = java.util.Collections.synchronizedSet(HashSet<String>())
+    /** Servers whose image shrinker failed while the original image loaded: originals only, until restart. */
+    private val noShrinker = java.util.Collections.synchronizedSet(HashSet<String>())
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     private val io = Dispatchers.IO.limitedParallelism(4)
+    @Volatile private var disk: ArtworkDiskCache? = null
 
-    fun cached(key: String): ImageBitmap? = cache.get(key)
+    /** Keys whose stored file was marked as shown in this run (once each is enough). */
+    private val touched = java.util.Collections.synchronizedSet(HashSet<String>())
+    private val background = java.util.concurrent.Executors.newSingleThreadExecutor { r -> Thread(r, "artwork-cache").apply { isDaemon = true } }
+    @Volatile private var lastTrimMs = 0L
+
+    /** Turns on the storage cache, in the app's cache folder. Called once at app start. */
+    fun init(context: Context) {
+        disk = ArtworkDiskCache(File(context.cacheDir, "artwork"))
+        trimIfDue()
+    }
+
+    /**
+     * Clears out stored pictures not shown for 30 days. Runs at app start and at most once a
+     * day after that (the app can stay open for days on a TV), in the background.
+     */
+    private fun trimIfDue() {
+        val d = disk ?: return
+        val t = System.currentTimeMillis()
+        if (t - lastTrimMs < 24L * 60 * 60 * 1000) return
+        lastTrimMs = t
+        touched.clear()
+        background.execute {
+            val n = d.trim()
+            if (n > 0) DiagnosticsLog.d("plex", "Artwork cache: $n unused pictures deleted", mapOf("bytes" to d.sizeBytes()))
+        }
+    }
+
+    fun cached(key: String): ImageBitmap? = cache.get(key)?.also { shown(key) }
+
+    /** A picture drawn from memory still counts as shown, so its stored copy doesn't expire. */
+    private fun shown(key: String) {
+        val d = disk ?: return
+        trimIfDue()
+        if (touched.add(key)) background.execute { d.touch(key) }
+    }
 
     suspend fun load(server: PlexServer, path: String, targetWidthPx: Int): ImageBitmap? {
         val key = "${server.machineId}|$path|$targetWidthPx"
-        cache.get(key)?.let { return it }
+        cache.get(key)?.let { shown(key); return it }
         if (key in failed) return null
+        val stored = disk?.let { d -> withContext(Dispatchers.IO) { d.get(key)?.let { decode(it, targetWidthPx) } } }
+        if (stored != null) return stored.also { cache.put(key, it) }
         return withContext(io) {
             cache.get(key)?.let { return@withContext it }
             try {
-                val bytes = server.imageBytes(path)
-                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-                var sample = 1
-                while (bounds.outWidth / (sample * 2) >= targetWidthPx) sample *= 2
-                val opts = BitmapFactory.Options().apply {
-                    inSampleSize = sample
-                    inPreferredConfig = Bitmap.Config.RGB_565
-                }
-                val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)?.asImageBitmap()
-                    ?: throw IllegalArgumentException("not a decodable image (${bytes.size} bytes)")
-                cache.put(key, bmp)
-                bmp
+                val (bmp, shrunkBytes) = download(server, path, targetWidthPx)
+                val image = bmp.asImageBitmap()
+                cache.put(key, image)
+                disk?.put(key, shrunkBytes ?: jpeg(bmp))
+                image
             } catch (e: Exception) {
                 failed += key
                 DiagnosticsLog.d("plex", "Artwork not loaded: ${Redact.text(e.message)}", mapOf("path" to path.substringBefore('?')))
@@ -89,6 +126,47 @@ object PlexImages {
             }
         }
     }
+
+    /** The picture, and the server's shrunk bytes when it came from the shrinker (stored as they are). */
+    private fun download(server: PlexServer, path: String, targetWidthPx: Int): Pair<Bitmap, ByteArray?> {
+        if (server.machineId !in noShrinker) {
+            val shrunk = try {
+                server.resizedImageBytes(path, targetWidthPx)?.let { bytes -> decodeBitmap(bytes, targetWidthPx) to bytes }
+            } catch (e: Exception) {
+                val original = decodeBitmap(server.imageBytes(path), targetWidthPx)
+                // The original loaded, so the server is fine but its shrinker isn't: stop asking it.
+                if (noShrinker.add(server.machineId)) {
+                    DiagnosticsLog.w("plex", "Image shrinker not available on ${server.name}; downloading full-size artwork instead: ${Redact.text(e.message)}")
+                }
+                return original to null
+            }
+            if (shrunk != null) return shrunk
+        }
+        return decodeBitmap(server.imageBytes(path), targetWidthPx) to null
+    }
+
+    private fun decode(bytes: ByteArray, targetWidthPx: Int): ImageBitmap? =
+        runCatching { decodeBitmap(bytes, targetWidthPx).asImageBitmap() }.getOrNull()
+
+    /** Decodes at [targetWidthPx] wide (never enlarged), RGB 565. */
+    private fun decodeBitmap(bytes: ByteArray, targetWidthPx: Int): Bitmap {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        var sample = 1
+        while (bounds.outWidth / (sample * 2) >= targetWidthPx) sample *= 2
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = sample
+            inPreferredConfig = Bitmap.Config.RGB_565
+        }
+        val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+            ?: throw IllegalArgumentException("not a decodable image (${bytes.size} bytes)")
+        if (bmp.width <= targetWidthPx * 11 / 10) return bmp
+        val h = (bmp.height.toLong() * targetWidthPx / bmp.width).toInt().coerceAtLeast(1)
+        return Bitmap.createScaledBitmap(bmp, targetWidthPx, h, true).also { if (it !== bmp) bmp.recycle() }
+    }
+
+    private fun jpeg(bmp: Bitmap): ByteArray =
+        ByteArrayOutputStream().also { bmp.compress(Bitmap.CompressFormat.JPEG, 88, it) }.toByteArray()
 }
 
 /** Artwork from the server; a plain panel until (or unless) it loads. */

@@ -61,7 +61,7 @@ import dev.cinemaengine.provider.plex.PlexServer
 fun HeroBackdrop(server: PlexServer?, path: String?, modifier: Modifier = Modifier, dim: Float = 1f) {
     Box(modifier) {
         Crossfade(path, animationSpec = tween(450), label = "backdrop") { p ->
-            PlexArtwork(server, p, 1280, Modifier.fillMaxSize())
+            PlexArtwork(server, p, 1920, Modifier.fillMaxSize())
         }
         Box(
             Modifier.fillMaxSize().background(
@@ -282,8 +282,9 @@ fun BoxScope.CardMarks(item: PlexItem) {
 }
 
 /**
- * The home cinema screens' action button. Unfocused it is a quiet dark-grey key; focused it gets
- * an accent outline and accent text, readable from across the room. Icon-only buttons are round.
+ * The home cinema screens' action button. Unfocused it is a quiet dark-grey key; focused it is
+ * solid gold with dark text, like the current tab in the top bar, readable from across the room.
+ * Icon-only buttons are round.
  */
 @Composable
 fun PillButton(
@@ -302,7 +303,6 @@ fun PillButton(
 ) {
     val shape = if (text.isEmpty()) RoundedCornerShape(50) else RoundedCornerShape(9.dp)
     var focused by remember { mutableStateOf(false) }
-    val focusBorder = Border(BorderStroke(2.dp, Palette.Accent), shape = shape)
     Surface(
         onClick = onClick,
         enabled = enabled,
@@ -310,16 +310,17 @@ fun PillButton(
         modifier = modifier.height(if (compact) 34.dp else if (primary) 44.dp else 42.dp).focusProperties { canFocus = enabled }.onFocusChanged { focused = it.hasFocus },
         shape = ClickableSurfaceDefaults.shape(shape),
         colors = ClickableSurfaceDefaults.colors(
-            containerColor = if (selected) Palette.Accent.copy(alpha = 0.2f) else Palette.Key,
-            contentColor = if (selected) Palette.Accent else Palette.Text,
-            focusedContainerColor = Palette.KeyFocused,
-            focusedContentColor = Palette.Accent,
-            pressedContainerColor = Palette.KeyFocused,
-            pressedContentColor = Palette.Accent,
+            // Follows the real focus state too (Surface's own can be missed when focus is requested
+            // as a screen appears), so a focused button is never drawn unfocused.
+            containerColor = if (focused) Palette.Accent else if (selected) Palette.Accent.copy(alpha = 0.2f) else Palette.Key,
+            contentColor = if (focused) Palette.Background else if (selected) Palette.Accent else Palette.Text,
+            focusedContainerColor = Palette.Accent,
+            focusedContentColor = Palette.Background,
+            pressedContainerColor = Palette.Accent,
+            pressedContentColor = Palette.Background,
             disabledContainerColor = Palette.Key.copy(alpha = 0.5f),
             disabledContentColor = Palette.Muted.copy(alpha = 0.6f),
         ),
-        border = ClickableSurfaceDefaults.border(border = if (focused) focusBorder else Border.None, focusedBorder = focusBorder),
         scale = ClickableSurfaceDefaults.scale(focusedScale = 1.04f),
     ) {
         Row(
@@ -339,7 +340,8 @@ fun PillButton(
 
 /**
  * One choice in a side panel (audio track, subtitles, version, an action): a dark key with a title
- * and an optional detail line. The current choice is gold with a tick; focus adds the gold outline.
+ * and an optional detail line. The current choice has gold text and a tick; the focused row is
+ * solid gold with dark text.
  */
 @Composable
 fun OptionRow(
@@ -352,29 +354,28 @@ fun OptionRow(
 ) {
     val shape = RoundedCornerShape(10.dp)
     var focused by remember { mutableStateOf(false) }
-    val focusBorder = Border(BorderStroke(2.dp, Palette.Accent), shape = shape)
     Surface(
         onClick = onClick,
         enabled = enabled,
         modifier = modifier.fillMaxWidth().focusProperties { canFocus = enabled }.onFocusChanged { focused = it.hasFocus },
         shape = ClickableSurfaceDefaults.shape(shape),
         colors = ClickableSurfaceDefaults.colors(
-            containerColor = Palette.Key, contentColor = if (selected) Palette.Accent else Palette.Text,
-            focusedContainerColor = Palette.KeyFocused, focusedContentColor = Palette.Accent,
-            pressedContainerColor = Palette.KeyFocused, pressedContentColor = Palette.Accent,
+            containerColor = if (focused) Palette.Accent else Palette.Key,
+            contentColor = if (focused) Palette.Background else if (selected) Palette.Accent else Palette.Text,
+            focusedContainerColor = Palette.Accent, focusedContentColor = Palette.Background,
+            pressedContainerColor = Palette.Accent, pressedContentColor = Palette.Background,
             disabledContainerColor = Palette.Key.copy(alpha = 0.5f), disabledContentColor = Palette.Muted.copy(alpha = 0.6f),
         ),
-        border = ClickableSurfaceDefaults.border(border = if (focused) focusBorder else Border.None, focusedBorder = focusBorder),
         scale = ClickableSurfaceDefaults.scale(focusedScale = 1.02f),
     ) {
         Row(Modifier.padding(horizontal = 18.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
             androidx.compose.foundation.layout.Column(Modifier.weight(1f)) {
                 Text(title, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 if (!subtitle.isNullOrEmpty()) {
-                    Text(subtitle, fontSize = 12.sp, lineHeight = 16.sp, color = Palette.Muted, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                    Text(subtitle, fontSize = 12.sp, lineHeight = 16.sp, color = if (focused) Palette.Background.copy(alpha = 0.72f) else Palette.Muted, maxLines = 3, overflow = TextOverflow.Ellipsis)
                 }
             }
-            if (selected) Text("✓", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = Palette.Accent, modifier = Modifier.padding(start = 12.dp))
+            if (selected) Text("✓", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = if (focused) Palette.Background else Palette.Accent, modifier = Modifier.padding(start = 12.dp))
         }
     }
 }

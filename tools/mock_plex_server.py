@@ -15,6 +15,7 @@ makes suitable ones), plus a GDM responder so the app can discover it on the LAN
   /:/timeline, /:/scrobble, /:/unscrobble, PUT /library/parts/<id>   recorded and logged
   /library/parts/<id>/<stamp>/file.<ext>   the file itself, with HTTP range support
   /library/metadata/<id>/thumb|art/<n>     <name>-poster / <name>-fanart image beside the file, else generated PNG
+  /photo/:/transcode?url=<artwork>&width=W  that artwork shrunk to W px wide (needs ffmpeg); logged as IMAGE SHRINK
 
 Real films: a <name>.json beside <name>.mkv (title, year, summary, tagline, genres, directors,
 contentRating, studio) makes the film "real": listed first and alone in Recently added.
@@ -24,8 +25,8 @@ Awkward cases, which the app must handle:
   * "Trap: transcode-only"  its part key is a /video/:/transcode/ URL: must be refused, never requested
   * "Trap: size mismatch"   the advertised size differs from the file: delivery check must say SUSPECT
 
-Any request whose path contains "transcode" is logged as an ERROR: CinemaEngine must never ask for
-one. With --token, a request without the X-Plex-Token header gets 401, and a token found in a URL
+Any other request whose path contains "transcode" is logged as an ERROR: CinemaEngine must never ask
+for one. The image shrinker is the single exception, and only for the server's own artwork. With --token, a request without the X-Plex-Token header gets 401, and a token found in a URL
 query string is logged as an ERROR (the app must send it as a header).
 
 Usage: tools/mock_plex_server.py <media-dir> [--port 32400] [--bind 127.0.0.1] [--token T] [--gdm]
@@ -326,9 +327,60 @@ def make_handler(lib, token):
         def do_POST(self):
             self.do_PUT()
 
+        def artwork(self, path):
+            """(bytes, content type) of /library/metadata/<id>/thumb|art/<n>, or None."""
+            m = re.match(r"^/library/metadata/(\d+)/(thumb|art)/\d+$", path)
+            if not m:
+                return None
+            img = lib.art.get(m.group(1), {}).get(m.group(2))
+            if img:
+                with open(img, "rb") as fh:
+                    return fh.read(), "image/png" if img.endswith(".png") else "image/jpeg"
+            h = int(m.group(1)) * 2654435761 & 0xFFFFFF
+            rgb = ((h >> 16) & 0x7F, (h >> 8) & 0x7F, h & 0x7F)
+            return (png(200, 300, rgb) if m.group(2) == "thumb" else png(320, 180, rgb)), "image/png"
+
+        def send_image(self, body, ctype):
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            return self.wfile.write(body)
+
+        def photo_transcode(self, q):
+            """Plex's image shrinker, the one transcode endpoint the app may call (artwork only)."""
+            if not self.authorised("/photo/:/transcode", q):
+                return
+            src = q.get("url", [""])[0]
+            try:
+                width = int(q.get("width", ["0"])[0])
+            except ValueError:
+                width = 0
+            art = self.artwork(src)
+            if not art or width <= 0:
+                log("ERROR", f"IMAGE SHRINK asked for something other than artwork (url={src!r}, width={width})")
+                return self.send_json({"error": "bad photo transcode"}, 400)
+            if q.get("upscale", ["1"])[0] != "0":
+                log("WARN", f"IMAGE SHRINK without upscale=0 for {src}")
+            body, _ = art
+            try:
+                out = subprocess.run(
+                    ["ffmpeg", "-v", "error", "-i", "pipe:0", "-vf", f"scale='min({width},iw)':-2",
+                     "-frames:v", "1", "-f", "image2", "-c:v", "mjpeg", "-q:v", "3", "pipe:1"],
+                    input=body, capture_output=True, timeout=20)
+                if out.returncode != 0 or not out.stdout:
+                    raise RuntimeError(out.stderr.decode(errors="replace").strip() or f"exit {out.returncode}")
+            except Exception as e:  # noqa: BLE001
+                log("WARN", f"IMAGE SHRINK failed for {src}: {e}")
+                return self.send_json({"error": "shrink failed"}, 500)
+            log("INFO", f"IMAGE SHRINK {src} -> {width} px wide ({len(body)} -> {len(out.stdout)} bytes)")
+            return self.send_image(out.stdout, "image/jpeg")
+
         def do_GET(self):
             u = urlparse(self.path)
             path, q = u.path, parse_qs(u.query)
+            if path == "/photo/:/transcode":
+                return self.photo_transcode(q)
             if "transcode" in self.path.lower():
                 log("ERROR", f"TRANSCODE REQUEST {self.command} {path}: CinemaEngine must never ask for this")
                 return self.send_json({"error": "transcode requested"}, 400)
@@ -358,25 +410,9 @@ def make_handler(lib, token):
             m = re.match(r"^/library/metadata/(\d+)$", path)
             if m and m.group(1) in lib.items:
                 return self.send_json(self.container([lib.view(m.group(1), True)]))
-            m = re.match(r"^/library/metadata/(\d+)/(thumb|art)/\d+$", path)
-            if m and lib.art.get(m.group(1), {}).get(m.group(2)):
-                img = lib.art[m.group(1)][m.group(2)]
-                with open(img, "rb") as fh:
-                    body = fh.read()
-                self.send_response(200)
-                self.send_header("Content-Type", "image/png" if img.endswith(".png") else "image/jpeg")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                return self.wfile.write(body)
-            if m:
-                h = int(m.group(1)) * 2654435761 & 0xFFFFFF
-                rgb = ((h >> 16) & 0x7F, (h >> 8) & 0x7F, h & 0x7F)
-                body = png(200, 300, rgb) if m.group(2) == "thumb" else png(320, 180, rgb)
-                self.send_response(200)
-                self.send_header("Content-Type", "image/png")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                return self.wfile.write(body)
+            art = self.artwork(path)
+            if art:
+                return self.send_image(*art)
             if path in ("/hubs/continueWatching/items", "/library/onDeck"):
                 with state_lock:
                     rks = [rk for rk, off in progress.items() if off > 0 and rk in lib.items]

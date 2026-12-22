@@ -112,7 +112,7 @@ fun CinemaTheme(content: @Composable () -> Unit) {
     }
 }
 
-/** Large, clearly focus-highlighted control for the Fire TV remote. */
+/** Large control for the Fire TV remote: solid gold with dark text when focused. */
 @Composable
 fun FocusButton(
     text: String,
@@ -129,7 +129,6 @@ fun FocusButton(
     // interaction can be missed when focus is requested as the screen appears (seen on the track
     // screen after opening a film from the library), leaving a focused button drawn as unfocused.
     var focused by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
-    val focusedBorder = Border(BorderStroke(3.dp, Palette.Accent), shape = shape)
     Surface(
         onClick = onClick,
         enabled = enabled,
@@ -141,25 +140,21 @@ fun FocusButton(
         shape = ClickableSurfaceDefaults.shape(shape = shape),
         colors = ClickableSurfaceDefaults.colors(
             containerColor = when {
-                focused -> Palette.PanelFocused
+                focused -> Palette.Accent
                 selected -> Palette.Selected
                 else -> Palette.Panel
             },
-            contentColor = if (focused || selected) Palette.Accent else Palette.Text,
-            focusedContainerColor = Palette.PanelFocused,
-            focusedContentColor = Palette.Accent,
-            pressedContainerColor = Palette.PanelFocused,
-            pressedContentColor = Palette.Accent,
+            contentColor = if (focused) Palette.Background else if (selected) Palette.Accent else Palette.Text,
+            focusedContainerColor = Palette.Accent,
+            focusedContentColor = Palette.Background,
+            pressedContainerColor = Palette.Accent,
+            pressedContentColor = Palette.Background,
             disabledContainerColor = Palette.Panel.copy(alpha = 0.4f),
             disabledContentColor = Palette.Muted.copy(alpha = 0.6f),
         ),
         border = ClickableSurfaceDefaults.border(
-            border = when {
-                focused -> focusedBorder
-                selected -> Border(BorderStroke(1.dp, Palette.Accent.copy(alpha = 0.6f)), shape = shape)
-                else -> Border.None
-            },
-            focusedBorder = focusedBorder,
+            border = if (selected && !focused) Border(BorderStroke(1.dp, Palette.Accent.copy(alpha = 0.6f)), shape = shape) else Border.None,
+            focusedBorder = Border.None,
         ),
         scale = ClickableSurfaceDefaults.scale(focusedScale = 1.04f),
     ) {
@@ -167,9 +162,10 @@ fun FocusButton(
             Text(
                 text, fontSize = 16.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                 maxLines = 2, overflow = TextOverflow.Ellipsis,
-                color = textColor ?: androidx.compose.ui.graphics.Color.Unspecified,
+                // A warning colour would be unreadable on gold: focused text is always dark.
+                color = textColor?.takeUnless { focused } ?: androidx.compose.ui.graphics.Color.Unspecified,
             )
-            if (subtitle != null) Text(subtitle, fontSize = 12.sp, color = Palette.Muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (subtitle != null) Text(subtitle, fontSize = 12.sp, color = if (focused) Palette.Background.copy(alpha = 0.72f) else Palette.Muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
     }
 }

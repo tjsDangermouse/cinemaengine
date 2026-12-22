@@ -153,6 +153,25 @@ object PlexPartUrl {
 }
 
 /**
+ * The one transcode endpoint CinemaEngine calls: Plex's image shrinker, `/photo/:/transcode`, for
+ * posters and backdrops only, so a card downloads a card-sized picture instead of the original.
+ * It never touches a film's video, audio or subtitles. Only the server's own artwork paths
+ * (`/library/metadata/<id>/thumb|art|...`) are sent to it; anything else gets no request.
+ */
+object PlexImageResize {
+    const val PATH = "/photo/:/transcode"
+    private val ARTWORK_PATH = Regex("""^/library/(metadata|collections)/\d+/[a-zA-Z]+(/\d+)?$""")
+
+    /** The shrinker's path and query for [imagePath] at [widthPx] wide, or null when it isn't server artwork. */
+    fun request(imagePath: String, widthPx: Int): String? {
+        if (widthPx <= 0 || !ARTWORK_PATH.matches(imagePath)) return null
+        // Fit inside width x (2 x width): every poster and backdrop is then limited by its width.
+        // upscale=0: a small original is returned at its own size, never enlarged.
+        return PlexHttp.withQuery(PATH, mapOf("width" to widthPx, "height" to widthPx * 2, "minSize" to 0, "upscale" to 0, "url" to imagePath))
+    }
+}
+
+/**
  * Guards the subtitle files Plex keeps beside a film: `/library/streams/<id>`, served as stored.
  * Anything that would make the server convert or transcode is refused, as for [PlexPartUrl].
  */

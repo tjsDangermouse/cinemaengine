@@ -2,7 +2,6 @@ package dev.cinemaengine.ui
 
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
@@ -21,7 +20,6 @@ object CinemaIcons {
     val Home: ImageVector get() = Icons.Filled.Home
     val Search: ImageVector get() = Icons.Filled.Search
     val Settings: ImageVector get() = Icons.Filled.Settings
-    val Info: ImageVector get() = Icons.Filled.Info
     val More: ImageVector get() = Icons.Filled.MoreVert
     val Play: ImageVector get() = Icons.Filled.PlayArrow
 
@@ -44,6 +42,14 @@ object CinemaIcons {
     }
     val Restart: ImageVector by lazy {
         icon("Restart", "M12 5V1L7 6l5 5V7c3.31 0 6 2.69 6 6s-2.69 6-6 6-6-2.69-6-6H4c0 4.42 3.58 8 8 8s8-3.58 8-8-3.58-8-8-8z")
+    }
+
+    /**
+     * A bare "i" (dot and stem). Material's Info is a filled circle with the i cut out, which
+     * shows as a dark disc inside the round button once the focused button turns solid gold.
+     */
+    val Info: ImageVector by lazy {
+        icon("Info", "M12 3.6a1.9 1.9 0 1 1 0 3.8a1.9 1.9 0 1 1 0-3.8zM10.35 9.4h3.3V20.4h-3.3z")
     }
 
     /** Stacked layers: the film's versions (several files for the same title). */

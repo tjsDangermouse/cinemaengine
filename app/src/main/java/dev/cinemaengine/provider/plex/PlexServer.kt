@@ -11,9 +11,10 @@ import java.net.URL
 /**
  * One connected Plex Media Server (documented API: https://developer.plex.tv/pms/).
  *
- * Only library, metadata, timeline and part-file endpoints are used. CinemaEngine never starts a
- * transcode session: video plays from `/library/parts/...` (the original file, byte for byte) and
- * artwork from the image's own URL, decoded at reduced size on the device.
+ * Only library, metadata, timeline, part-file and artwork endpoints are used. CinemaEngine never starts a
+ * transcode session: video plays from `/library/parts/...` (the original file, byte for byte).
+ * The one exception is artwork, which the server shrinks to card size (`/photo/:/transcode`,
+ * [PlexImageResize]), falling back to the image's own URL.
  * All calls block; run them off the main thread.
  */
 class PlexServer(
@@ -113,7 +114,16 @@ class PlexServer(
         return PlexHttp.request("GET", baseUrl + stream.key, headers + ("Accept" to "*/*"), maxBytes = maxBytes).body
     }
 
-    /** Artwork bytes from the image's own URL (no image transcoding). The token goes only to this server. */
+    /**
+     * Artwork shrunk by the server to [widthPx] wide ([PlexImageResize]), or null when [path]
+     * isn't this server's own artwork. Throws when the server can't shrink it.
+     */
+    fun resizedImageBytes(path: String, widthPx: Int, maxBytes: Int = 4 * 1024 * 1024): ByteArray? {
+        val request = PlexImageResize.request(path, widthPx) ?: return null
+        return PlexHttp.request("GET", baseUrl + request, headers + ("Accept" to "image/*"), connectTimeoutMs = 4_000, readTimeoutMs = 8_000, maxBytes = maxBytes).body
+    }
+
+    /** Artwork bytes from the image's own URL, full size. The token goes only to this server. */
     fun imageBytes(path: String, maxBytes: Int = 8 * 1024 * 1024): ByteArray {
         val absolute = path.startsWith("http://", true) || path.startsWith("https://", true)
         val target = if (absolute) path else url(path)

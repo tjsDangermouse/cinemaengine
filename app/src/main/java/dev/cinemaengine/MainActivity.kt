@@ -15,12 +15,16 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import dev.cinemaengine.engine.audio.AudioEngine
 import dev.cinemaengine.engine.audio.OutputMode
 import dev.cinemaengine.engine.diagnostics.DiagnosticsLog
 import dev.cinemaengine.ui.AppHeader
 import dev.cinemaengine.ui.AppViewModel
 import dev.cinemaengine.ui.CinemaTheme
+import dev.cinemaengine.ui.QuitDialog
 import dev.cinemaengine.ui.Screen
 import dev.cinemaengine.ui.screens.AddServerScreen
 import dev.cinemaengine.ui.screens.CapabilitiesScreen
@@ -96,8 +100,10 @@ class MainActivity : ComponentActivity() {
         }
 
         // Home can sit on the back stack (a film chosen from a library opens Home with it), so
-        // Back on Home goes back too; only at the root does it leave the app.
-        BackHandler { if (!vm.back()) finish() }
+        // Back on Home goes back too; only at the root does it ask whether to leave the app.
+        var confirmQuit by rememberSaveable { mutableStateOf(false) }
+        BackHandler { if (!vm.back()) confirmQuit = true }
+        if (confirmQuit) QuitDialog(onQuit = { confirmQuit = false; finish() }, onStay = { confirmQuit = false })
 
         if (screen == Screen.Player) {
             PlayerScreen(vm)  // full screen, no header

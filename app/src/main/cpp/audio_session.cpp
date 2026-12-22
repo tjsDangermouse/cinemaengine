@@ -1,5 +1,6 @@
 #include "audio_session.h"
 
+#include <algorithm>
 #include <cstring>
 
 #include "dovi_rpu.h"
@@ -8,6 +9,8 @@
 
 namespace {
 constexpr int kAudioWaitMs = 250;
+// An accurate seek drops at most this many audio packets (a 10 s GOP of TrueHD is ~12,000).
+constexpr int64_t kMaxSeekSkipPackets = 20000;
 
 bool st_is_truehd(DemuxEngine* d, int index) {
     AVStream* st = d->stream(index);
@@ -116,6 +119,23 @@ int AudioSession::readChunk(uint8_t* dst, int capacity) {
             setError(reader_->lastError());  // "network: ..." or "demux: ..."
             return kReadError;
         }
+        if (audioSkipBeforeUs_ >= 0) {
+            // Accurate seek: drop whole packets that end before the target. Every packetizer starts
+            // afresh after a seek (TrueHD waits for the next major sync), so this is the same as
+            // having seeked exactly there.
+            // A packet without a timestamp (later packets of a Matroska lace) follows one that was
+            // dropped, so it is before the target too. Bounded, in case a stream has no timestamps.
+            AVStream* ast = demux_->stream(cfg_.streamIndex);
+            int64_t ts = pkt_->pts != AV_NOPTS_VALUE ? pkt_->pts : pkt_->dts;
+            bool before = ast && (ts == AV_NOPTS_VALUE ||
+                av_rescale_q(ts + std::max<int64_t>(pkt_->duration, 0), ast->time_base, AV_TIME_BASE_Q) <= audioSkipBeforeUs_);
+            if (before && ++skippedThisSeek_ <= kMaxSeekSkipPackets) {
+                audioPacketsSkippedForSeek_++;
+                av_packet_unref(pkt_);
+                continue;
+            }
+            audioSkipBeforeUs_ = -1;
+        }
         packetsIn_++;
         bytesIn_ += pkt_->size;
         std::string err;
@@ -142,7 +162,7 @@ int AudioSession::readChunk(uint8_t* dst, int capacity) {
     return n;
 }
 
-bool AudioSession::seekUs(int64_t posUs) {
+bool AudioSession::seekUs(int64_t posUs, bool accurate) {
     std::lock_guard<std::mutex> lock(mutex_);
     std::string err;
     if (!reader_->seekUs(posUs, err)) {
@@ -151,6 +171,12 @@ bool AudioSession::seekUs(int64_t posUs) {
     }
     queue_.clear();
     eof_ = false;
+    {
+        AVFormatContext* fmt = demux_->fmt();
+        int64_t base = fmt->start_time != AV_NOPTS_VALUE ? fmt->start_time : 0;
+        audioSkipBeforeUs_ = (accurate && posUs > 0) ? base + posUs : -1;
+        skippedThisSeek_ = 0;
+    }
     if (packetizer_) packetizer_->reset();
     seeks_++;
     lastPtsUs_ = -1;
@@ -166,6 +192,7 @@ std::string AudioSession::statsJson() const {
     j.kv("bytesOut", bytesOut_.load());
     j.kv("demuxErrors", demuxErrors_.load());
     j.kv("seeks", seeks_.load());
+    j.kv("audioPacketsSkippedForSeek", audioPacketsSkippedForSeek_.load());
     j.kv("lastPtsUs", lastPtsUs_.load());
     j.kv("ioBytesRead", demux_->io()->bytesRead());
     j.kv("ioReadCalls", demux_->io()->readCalls());

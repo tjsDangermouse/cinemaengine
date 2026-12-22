@@ -63,7 +63,11 @@ object NativeBridge {
     /** Fills [out] with ptsUs, dtsUs and keyframe (1/0) of the last packet from [readVideoPacket]. */
     external fun lastVideoPacket(handle: Long, out: LongArray)
     external fun lastError(handle: Long): String
-    external fun seek(handle: Long, positionUs: Long): Boolean
+    /**
+     * Repositions to [positionUs] (relative to the container's start time) at the keyframe at or
+     * before it. [accurate]: audio packets before the target are dropped, so audio starts there.
+     */
+    external fun seek(handle: Long, positionUs: Long, accurate: Boolean): Boolean
     external fun stats(handle: Long): String
     external fun abort(handle: Long)
     external fun close(handle: Long)

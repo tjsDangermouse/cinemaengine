@@ -83,7 +83,7 @@ class MainActivity : ComponentActivity() {
     private fun AppRoot(vm: AppViewModel) {
         val screen by vm.screen.collectAsState()
         val status by vm.status.collectAsState()
-        setKeepScreenOn(status.state == AudioEngine.State.PLAYING || status.state == AudioEngine.State.PAUSED)
+        setKeepScreenOn(status.state == AudioEngine.State.PLAYING || status.state == AudioEngine.State.PAUSED || status.state == AudioEngine.State.BUFFERING)
         val modeId by vm.preferredDisplayModeId.collectAsState()
         androidx.compose.runtime.LaunchedEffect(modeId) {
             // Frame-rate matching: 0 hands the choice back to the system (the user's Fire TV setting).

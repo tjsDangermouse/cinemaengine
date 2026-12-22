@@ -33,6 +33,8 @@ import dev.cinemaengine.engine.diagnostics.PlaybackFailure
 import dev.cinemaengine.engine.diagnostics.Redact
 import dev.cinemaengine.engine.diagnostics.StoragePaths
 import dev.cinemaengine.engine.nativebridge.NativeBridge
+import dev.cinemaengine.engine.player.ChapterNav
+import dev.cinemaengine.engine.player.PlaybackController
 import dev.cinemaengine.engine.source.HttpMediaSource
 import dev.cinemaengine.engine.source.MediaSource
 import dev.cinemaengine.engine.source.SourceStats
@@ -113,7 +115,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val receiver: StateFlow<ReceiverFormat?> = _receiver
 
     private var engine: AudioEngine? = null
-    private var videoEngine: VideoEngine? = null
     private val _videoStats = MutableStateFlow<VideoEngine.Stats?>(null)
     val videoStats: StateFlow<VideoEngine.Stats?> = _videoStats
     /** The video being played on the Player screen: native config + decoder plan. */
@@ -211,7 +212,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             var tick = 0
             while (true) {
                 videoDrain?.let { _videoDrainStats.value = it.stats.value }
-                videoEngine?.let { _videoStats.value = it.stats.value }
+                player?.let { p ->
+                    _videoStats.value = p.video?.stats?.value
+                    _playerPhase.value = p.phase.value
+                    _playerWarning.value = p.warning.value
+                    _clockDriftPpm.value = p.clockDriftPpm.value
+                    _playerFailure.value = p.failure.value
+                }
                 engine?.let { e ->
                     e.poll()
                     _status.value = e.status.value
@@ -569,7 +576,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 _message.value = "Dump configure failed: ${cfg.optString("error")}"
                 return@launch
             }
-            NativeBridge.seek(s.handle, 0)
+            NativeBridge.seek(s.handle, 0, false)
             val out = File(StoragePaths.dir(getApplication(), "dumps"), "${sourceName.substringBeforeLast('.')}-s${stream.index}-${plan.mode.name}.bin")
             val buf = java.nio.ByteBuffer.allocateDirect(2 * 1024 * 1024)
             val bytes = ByteArray(buf.capacity())
@@ -613,28 +620,27 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun pauseResume() {
+        player?.let { it.pauseResume(); return }
         val e = engine ?: return
         if (e.status.value.state == AudioEngine.State.PAUSED) e.resume() else e.pause()
     }
 
     fun seekBy(deltaUs: Long) {
+        player?.let { it.seekBy(deltaUs); return }
         val e = engine ?: return
         val pos = e.status.value.positionUs.takeIf { it >= 0 } ?: e.status.value.lastWrittenPtsUs.coerceAtLeast(0)
-        seekTo(e, pos + deltaUs)
+        dashboardSeek(e, pos + deltaUs)
     }
 
     fun restartFromBeginning() {
         val e = engine ?: return
-        seekTo(e, 0)
+        dashboardSeek(e, _session.value?.info?.startTimeUs ?: 0)
     }
 
-    private fun seekTo(e: AudioEngine, posUs: Long) {
-        viewModelScope.launch(Dispatchers.IO) {
-            val v = videoEngine
-            v?.flush()  // nothing decoded before the seek may be shown after it
-            e.seekTo(posUs.coerceAtLeast(0))
-            v?.start()
-        }
+    /** Audio test bench seek (no video). [ptsUs] is on the stream clock, like the audio clock. */
+    private fun dashboardSeek(e: AudioEngine, ptsUs: Long) {
+        val start = _session.value?.info?.startTimeUs ?: 0
+        viewModelScope.launch(Dispatchers.IO) { e.seekTo((ptsUs - start).coerceAtLeast(0)) }
     }
 
     // ------------------------------------------------------------------ player (Phase 2 step 3)
@@ -789,6 +795,63 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         _displayStatus.value = null
     }
 
+    /** The Player's engines (Phase 3): null when the Player isn't running. */
+    @Volatile private var player: PlaybackController? = null
+
+    private val _playerPhase = MutableStateFlow<String?>(null)
+    /** What the Player is waiting for right now (seek, decoder, display), null when nothing. */
+    val playerPhase: StateFlow<String?> = _playerPhase
+    private val _playerFailure = MutableStateFlow<PlaybackFailure?>(null)
+    /** A failure the player itself detected (seek, sync, a step of a restart). */
+    val playerFailure: StateFlow<PlaybackFailure?> = _playerFailure
+    private val _playerWarning = MutableStateFlow<String?>(null)
+    val playerWarning: StateFlow<String?> = _playerWarning
+    private val _clockDriftPpm = MutableStateFlow<Double?>(null)
+    val clockDriftPpm: StateFlow<Double?> = _clockDriftPpm
+
+    /** Audio delay (lip-sync adjustment), ms; positive = sound later. Kept between films. */
+    private val _audioDelayMs = MutableStateFlow(prefs.getInt("audioDelayMs", 0))
+    val audioDelayMs: StateFlow<Int> = _audioDelayMs
+
+    fun adjustAudioDelay(stepMs: Int) {
+        val v = (_audioDelayMs.value + stepMs).coerceIn(-PlaybackController.MAX_AUDIO_DELAY_MS, PlaybackController.MAX_AUDIO_DELAY_MS)
+        _audioDelayMs.value = v
+        prefs.edit().putInt("audioDelayMs", v).apply()
+        player?.audioDelayUs = v * 1000L
+        DiagnosticsLog.i("player", "Audio delay", mapOf("ms" to v))
+    }
+
+    fun nextChapter() = player?.nextChapter()
+    fun previousChapter() = player?.previousChapter()
+
+    /** The chapter playing now, e.g. "Chapter 4 (4/28)", or null. */
+    fun chapterLabel(posUs: Long): String? = _session.value?.info?.chapters?.let { ChapterNav.label(it, posUs) }
+
+    /** Switches the Player to another audio track at the current position. */
+    fun switchAudioTrack(stream: AudioStreamInfo) {
+        val p = player ?: return
+        if (stream.index == _selected.value?.index) return
+        val mode = if (stream.codecKey.bitstream) _mode.value.takeIf { it != OutputMode.C_PCM } ?: OutputMode.D_AUTO else OutputMode.D_AUTO
+        val plan = when (val r = OutputPlanner.plan(stream, mode, OutputOptions())) {
+            is OutputPlanner.Result.Ok -> r.plan
+            is OutputPlanner.Result.Error -> {
+                _playerError.value = "Audio: ${r.failure}"
+                return
+            }
+        }
+        _selected.value = stream
+        _mode.value = mode
+        _options.value = OutputOptions()
+        _playerError.value = null
+        p.switchAudio(plan, stream.index)
+    }
+
+    /** After a failure: continue from the last position with fresh engines. */
+    fun retryPlayer() {
+        _playerError.value = null
+        player?.retry()
+    }
+
     @Synchronized
     private fun startPlayer(s: EngineSession, stream: AudioStreamInfo, surface: Surface) {
         stopPlayer()
@@ -797,95 +860,71 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         fun error(msg: String) {
             DiagnosticsLog.e("player", msg)
             _playerError.value = msg
-            playerRunning = false
         }
         val audioPlan = when (val r = OutputPlanner.plan(stream, _mode.value, _options.value)) {
             is OutputPlanner.Result.Ok -> r.plan
-            is OutputPlanner.Result.Error -> return error("Audio: ${r.failure}")
+            is OutputPlanner.Result.Error -> {
+                playerRunning = false
+                return error("Audio: ${r.failure}")
+            }
         }
         val v = s.info.video.firstOrNull()
-        var ve: VideoEngine? = null
-        if (v != null) {
+        // Builds and prepares the video engine; called again by Retry after a decoder failure.
+        val videoFactory: ((() -> Long) -> VideoEngine?)? = if (v == null) null else { clock ->
             val json = NativeBridge.selectVideo(s.handle, v.index)
-            if (!JSONObject(json).optBoolean("ok")) return error("Video: ${JSONObject(json).optString("error")}")
-            val config = VideoConfig.parse(json)
-            val plan = when (val p = VideoPlanner.plan(config, VideoEngine.decoderCandidates(), hdr10Only = playerHdr10Only)) {
-                is VideoPlanner.Result.Ok -> p.plan
-                is VideoPlanner.Result.Error -> return error("Video: ${p.message}")
+            if (!JSONObject(json).optBoolean("ok")) {
+                error("Video: ${JSONObject(json).optString("error")}"); null
+            } else {
+                val config = VideoConfig.parse(json)
+                when (val p = VideoPlanner.plan(config, VideoEngine.decoderCandidates(), hdr10Only = playerHdr10Only)) {
+                    is VideoPlanner.Result.Error -> { error("Video: ${p.message}"); null }
+                    is VideoPlanner.Result.Ok -> {
+                        val plan = p.plan
+                        if (plan.dvMode != null && !NativeBridge.setVideoDolbyVisionMode(s.handle, plan.dvMode)) {
+                            error("Video: ${NativeBridge.lastError(s.handle)}"); null
+                        } else {
+                            _playerVideo.value = config to plan
+                            val ve = VideoEngine(s, config, plan, surface, clock) { engine?.clockSource() ?: "" }
+                            if (ve.prepare()) ve else {
+                                val f = ve.stats.value.failure
+                                ve.release()
+                                error("Video: ${f ?: "decoder could not be started"}"); null
+                            }
+                        }
+                    }
+                }
             }
-            if (plan.dvMode != null && !NativeBridge.setVideoDolbyVisionMode(s.handle, plan.dvMode)) {
-                return error("Video: ${NativeBridge.lastError(s.handle)}")
-            }
-            _playerVideo.value = config to plan
-            ve = VideoEngine(s, config, plan, surface) { engine?.clockUs() ?: -1 }
-            if (!ve.prepare()) {
-                val f = ve.stats.value.failure
-                ve.release()
-                return error("Video: ${f ?: "decoder could not be started"}")
-            }
-        } else {
-            NativeBridge.selectVideo(s.handle, -1)
         }
+        if (v == null) NativeBridge.selectVideo(s.handle, -1)
         val e = engine ?: AudioEngine(s).also { engine = it }
-        if (!e.prepare(audioPlan, stream.index)) {
-            ve?.release()
-            return error("Audio: ${e.status.value.failure ?: "output could not be started"}")
-        }
-        if (playerStartUs > 0) {
-            // Before anything plays: the reader repositions and the video converter starts afresh.
-            val ok = NativeBridge.seek(s.handle, playerStartUs)
-            DiagnosticsLog.i("player", "Starting at ${playerStartUs / 1_000_000} s", mapOf("ok" to ok))
-            playerStartUs = 0
-        }
-        e.start()
-        ve?.start()
-        videoEngine = ve
-        playerStatsJob?.cancel()
-        playerStatsJob = viewModelScope.launch(Dispatchers.IO) {
-            // A periodic health line, so playback can be checked from the log without the overlay.
-            while (true) {
-                delay(30_000)
-                val v = videoEngine ?: break
-                val vs = v.stats.value
-                val es = engine?.status?.value ?: break
-                val native = runCatching { JSONObject(NativeBridge.stats(s.handle)) }.getOrNull()
-                val reader = native?.optJSONObject("reader")
-                DiagnosticsLog.i(
-                    "player", "Playback health",
-                    mapOf(
-                        "state" to es.state.name, "positionUs" to es.positionUs,
-                        "framesShown" to vs.framesRendered, "framesDropped" to vs.framesDropped, "videoWaitMs" to vs.waitingForDataMs,
-                        "audioUnderruns" to es.underruns, "audioLongestWaitMs" to es.longestStarvationMs,
-                        "audioQueuedSec" to reader?.optDouble("audioQueuedSec"), "videoQueuedSec" to reader?.optDouble("videoQueuedSec"),
-                        "queuedMB" to ((reader?.optLong("audioQueuedBytes") ?: 0) + (reader?.optLong("videoQueuedBytes") ?: 0)) / 1_048_576,
-                        "longestReadMs" to reader?.optLong("longestReadMs"),
-                        "dvP7EnhancementLayer" to native?.optString("dvP7EnhancementLayer")?.takeIf { it.isNotEmpty() },
-                    ),
-                )
-            }
-        }
-        _status.value = e.status.value
+        val p = PlaybackController(s, e, viewModelScope, videoFactory)
+        p.audioDelayUs = _audioDelayMs.value * 1000L
+        player = p
+        val startPts = s.info.startTimeUs + playerStartUs
+        playerStartUs = 0
+        p.start(audioPlan, stream.index, startPts)
         DiagnosticsLog.i(
             "player", "Playing",
             mapOf(
                 "audio" to "${stream.codecKey.label} via ${audioPlan.mode.label}",
-                "video" to (_playerVideo.value?.second?.outputLabel ?: "none"),
+                "video" to (v?.let { "${it.codec} ${it.width}x${it.height}" } ?: "none"),
                 "display" to (_displayStatus.value ?: "-"),
+                "startUs" to startPts, "audioDelayMs" to _audioDelayMs.value, "chapters" to s.info.chapters.size,
             ),
         )
     }
 
-    private var playerStatsJob: kotlinx.coroutines.Job? = null
-
     @Synchronized
     fun stopPlayer() {
         playerRunning = false
-        playerStatsJob?.cancel()
-        playerStatsJob = null
-        videoEngine?.release()
-        videoEngine = null
+        player?.release()
+        player = null
         _videoStats.value = null
-        engine?.stop()
+        _playerPhase.value = null
+        _playerFailure.value = null
+        _playerWarning.value = null
+        _clockDriftPpm.value = null
+        engine?.videoStarved = { false }
         engine?.let { _status.value = it.status.value }
     }
 

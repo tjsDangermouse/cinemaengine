@@ -12,6 +12,7 @@ import dev.cinemaengine.engine.diagnostics.DiagnosticsLog
 import dev.cinemaengine.engine.diagnostics.FailureCategory
 import dev.cinemaengine.engine.diagnostics.PlaybackFailure
 import dev.cinemaengine.engine.nativebridge.NativeBridge
+import dev.cinemaengine.engine.player.RebufferPolicy
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import org.json.JSONObject
@@ -28,10 +29,12 @@ import java.util.concurrent.atomic.AtomicLong
  */
 class AudioEngine(private val session: EngineSession) {
     companion object {
+        /** Longest a rebuffer may take before playback fails with BUFFER_STARVATION. */
         const val STARVATION_LIMIT_MS = 30_000L
     }
 
-    enum class State { IDLE, STARTING, PLAYING, PAUSED, STOPPED, ENDED, FAILED }
+    /** BUFFERING: the read-ahead ran dry; output is paused (clock stopped) until it has refilled. */
+    enum class State { IDLE, STARTING, PLAYING, BUFFERING, PAUSED, STOPPED, ENDED, FAILED }
 
     data class Status(
         val state: State = State.IDLE,
@@ -57,6 +60,10 @@ class AudioEngine(private val session: EngineSession) {
         val longestStarvationMs: Long = 0,
         val nativeStats: JSONObject? = null,
         val playingSinceMs: Long = 0,
+        /** Completed rebuffers since start, and what the current one is waiting for. */
+        val rebuffers: Int = 0,
+        val bufferingSinceMs: Long = 0,
+        val bufferingDetail: String = "",
     )
 
     private val _status = MutableStateFlow(Status())
@@ -73,6 +80,16 @@ class AudioEngine(private val session: EngineSession) {
     @Volatile private var starvedSinceMs = 0L
     @Volatile private var longestStarvationMs = 0L
     private var routingChanges = 0
+    @Volatile private var rebuffers = 0
+    private var loggedResumeJumpUs = 0L
+    @Volatile private var bufferingSinceMs = 0L
+    @Volatile private var bufferingDetail = ""
+
+    /**
+     * Set by the player: true when the video decoder has been waiting for packets and the reader
+     * holds none, so playback should rebuffer even though audio still has data.
+     */
+    @Volatile var videoStarved: () -> Boolean = { false }
     private val mainHandler = Handler(Looper.getMainLooper())
     private val routingListener = AudioRouting.OnRoutingChangedListener { router ->
         routingChanges++
@@ -84,8 +101,12 @@ class AudioEngine(private val session: EngineSession) {
     // Native units are at most one TrueHD group / MAT burst / DTS-HD frame; 2 MB is ample.
     private val buffer: ByteBuffer = ByteBuffer.allocateDirect(2 * 1024 * 1024).order(ByteOrder.LITTLE_ENDIAN)
 
+    // The UI poll, the playback thread and control calls all update the status: serialise them, or
+    // a poll can write back a stale state over start()'s PLAYING (seen after an audio track
+    // switch: state stuck at STOPPED, so the video held its first frame while audio played).
+    private val statusLock = Any()
     private fun update(f: (Status) -> Status) {
-        _status.value = f(_status.value)
+        synchronized(statusLock) { _status.value = f(_status.value) }
     }
 
     private fun fail(category: FailureCategory, message: String) {
@@ -97,7 +118,7 @@ class AudioEngine(private val session: EngineSession) {
     /** Configures the native packetizer and creates the AudioTrack. Does not start playback. */
     fun prepare(plan: OutputPlan, streamIndex: Int): Boolean {
         release()
-        bytesWritten.set(0); unitsWritten.set(0); writeErrors.set(0); zeroWrites.set(0); routingChanges = 0
+        bytesWritten.set(0); unitsWritten.set(0); writeErrors.set(0); zeroWrites.set(0); routingChanges = 0; rebuffers = 0
         starvedSinceMs = 0L; longestStarvationMs = 0L
         update { Status(state = State.STARTING, plan = plan) }
         DiagnosticsLog.i(
@@ -173,9 +194,13 @@ class AudioEngine(private val session: EngineSession) {
                     trackInit = "FAILED: $lastErr (minBufferSize=$minBuf)",
                 )
             }
+            // Fire OS refuses bitstream tracks while HDMI audio isn't negotiated (TV or receiver in
+            // standby, input switched away, just after a display mode change): a routing limitation.
+            val routing = direct == false && p.mode != ConcreteMode.PCM
             fail(
-                FailureCategory.AUDIO_INIT,
-                "AudioTrack rejected ${p.encodingName} @ ${p.sampleRate} Hz ${AudioEncodings.channelMaskName(p.channelMask)}: $lastErr. " +
+                if (routing) FailureCategory.ROUTING else FailureCategory.AUDIO_INIT,
+                (if (routing) "HDMI audio output refuses ${p.encodingName} right now (TV/receiver off or in standby, or HDMI re-negotiating). " else "") +
+                    "AudioTrack rejected ${p.encodingName} @ ${p.sampleRate} Hz ${AudioEncodings.channelMaskName(p.channelMask)}: $lastErr. " +
                     "isDirectPlaybackSupported=$direct, getMinBufferSize=$minBuf",
             )
             return false
@@ -205,31 +230,42 @@ class AudioEngine(private val session: EngineSession) {
         return true
     }
 
-    fun start() {
+    /**
+     * Starts the playback thread. With [paused], audio is written into the track but it doesn't
+     * play until [resume] (a seek made while paused stays paused).
+     */
+    fun start(paused: Boolean = false) {
         val t = track ?: return
         if (running) return
         running = true
         clock?.anchorPtsUs = -1
         clock?.resetPauses()
-        thread = Thread({ playbackLoop(t) }, "CinemaEngine-audio").also { it.start() }
-        update { it.copy(state = State.PLAYING, failure = null, playingSinceMs = System.currentTimeMillis()) }
+        update { it.copy(state = if (paused) State.PAUSED else State.PLAYING, failure = null, playingSinceMs = System.currentTimeMillis()) }
+        thread = Thread({ playbackLoop(t, paused) }, "CinemaEngine-audio").also { it.start() }
     }
 
     fun pause() {
         val t = track ?: return
-        if (_status.value.state != State.PLAYING) return
-        t.pause()
+        val st = _status.value.state
+        if (st != State.PLAYING && st != State.BUFFERING) return
+        // While buffering the track is already paused; the user's pause takes over from the rebuffer.
+        if (st == State.PLAYING) clock?.markPausing()
+        runCatching { t.pause() }
         update { it.copy(state = State.PAUSED) }
-        DiagnosticsLog.i("audio", "Paused")
+        DiagnosticsLog.i("audio", "Paused", mapOf("positionUs" to (clock?.positionUs() ?: -1)))
     }
 
     fun resume() {
         val t = track ?: return
         if (_status.value.state != State.PAUSED) return
-        t.play()
+        runCatching { t.play() }
+        clock?.markPlayed()
         update { it.copy(state = State.PLAYING) }
         DiagnosticsLog.i("audio", "Resumed")
     }
+
+    /** True while this engine has an AudioTrack and its playback thread. */
+    val isActive: Boolean get() = running
 
     /** Stops output immediately and discards buffered audio. The session stays open. */
     fun stop() {
@@ -247,15 +283,19 @@ class AudioEngine(private val session: EngineSession) {
             fail(FailureCategory.NETWORK, "Source read was blocked and had to be aborted; reopen the source")
         }
         thread = null
-        if (_status.value.state == State.PLAYING || _status.value.state == State.PAUSED) {
+        bufferingSinceMs = 0L
+        bufferingDetail = ""
+        val st = _status.value.state
+        if (st == State.PLAYING || st == State.PAUSED || st == State.BUFFERING) {
             update { it.copy(state = State.STOPPED) }
         }
     }
 
+    /** Dashboard seek (no video). [positionUs] is relative to the container's start. */
     fun seekTo(positionUs: Long): Boolean {
         val wasPlaying = running
         stop()
-        val ok = NativeBridge.seek(session.handle, positionUs.coerceAtLeast(0))
+        val ok = NativeBridge.seek(session.handle, positionUs.coerceAtLeast(0), true)
         DiagnosticsLog.i("audio", "Seek", mapOf("targetUs" to positionUs, "ok" to ok))
         if (!ok) fail(FailureCategory.CONTAINER, "Seek failed: ${NativeBridge.lastError(session.handle)}")
         else if (wasPlaying) start()
@@ -272,6 +312,9 @@ class AudioEngine(private val session: EngineSession) {
         clock = null
     }
 
+    /** Where the audio clock's value currently comes from (timestamp, pause point, head position). */
+    fun clockSource(): String = clock?.source ?: ""
+
     /** Audio clock in µs while playing, else -1. Safe from any thread; drives video pacing. */
     fun clockUs(): Long =
         if (_status.value.state == State.PLAYING) clock?.positionUs() ?: -1 else -1
@@ -281,6 +324,16 @@ class AudioEngine(private val session: EngineSession) {
         val t = track ?: return
         val c = clock
         val pos = c?.positionUs() ?: -1
+        c?.lastResumeJumpUs?.let { j ->
+            if (j != loggedResumeJumpUs) {
+                loggedResumeJumpUs = j
+                DiagnosticsLog.log(
+                    if (kotlin.math.abs(j) > 40_000) DiagnosticsLog.Level.WARN else DiagnosticsLog.Level.INFO,
+                    "audio", "Output position across the last pause/resume moved ${j / 1000} ms beyond real time",
+                    mapOf("encoding" to (_status.value.plan?.encodingName ?: "")),
+                )
+            }
+        }
         val stats = runCatching { JSONObject(NativeBridge.stats(session.handle)) }.getOrNull()
         update {
             it.copy(
@@ -296,8 +349,74 @@ class AudioEngine(private val session: EngineSession) {
                 nativeStats = stats,
                 starvedMs = starvedSinceMs.let { s -> if (s == 0L) 0 else System.currentTimeMillis() - s },
                 longestStarvationMs = longestStarvationMs,
+                rebuffers = rebuffers,
+                bufferingSinceMs = bufferingSinceMs,
+                bufferingDetail = bufferingDetail,
             )
         }
+    }
+
+    private fun readerStats(): JSONObject? =
+        runCatching { JSONObject(NativeBridge.stats(session.handle)).optJSONObject("reader") }.getOrNull()
+
+    private fun failStarved(t: AudioTrack, waitedMs: Long) {
+        running = false
+        runCatching { t.pause(); t.flush() }
+        val reader = readerStats()
+        fail(
+            FailureCategory.BUFFER_STARVATION,
+            "No data for ${waitedMs / 1000} s: waiting for the network " +
+                "(reader ${reader?.optString("state") ?: "?"}, longest read ${reader?.optLong("longestReadMs") ?: -1} ms, " +
+                "${bufferingDetail.ifEmpty { "nothing read ahead" }})",
+        )
+    }
+
+    /**
+     * Buffer recovery: pauses the AudioTrack (the clock stops, so video holds its frame instead of
+     * dropping), waits until the read-ahead has [RebufferPolicy.TARGET_SEC] of audio and video
+     * again, and resumes. What's already in the AudioTrack is kept. Returns false if playback
+     * ended (failed after [STARVATION_LIMIT_MS], or stopped); the user may pause meanwhile.
+     */
+    private fun rebuffer(t: AudioTrack, cause: String): Boolean {
+        val started = System.currentTimeMillis()
+        clock?.markPausing()
+        runCatching { t.pause() }
+        bufferingSinceMs = started
+        update { it.copy(state = State.BUFFERING, bufferingSinceMs = started) }
+        DiagnosticsLog.w("audio", "Rebuffering: $cause ran out of data", mapOf("positionUs" to (clock?.positionUs() ?: -1), "reader" to (readerStats()?.toString() ?: "")))
+        while (running) {
+            val r = readerStats()
+            val audioSec = r?.optDouble("audioQueuedSec", 0.0) ?: 0.0
+            val videoSec = r?.takeIf { it.optInt("videoStream", -1) >= 0 }?.optDouble("videoQueuedSec", 0.0)
+            val state = r?.optString("state") ?: ""
+            bufferingDetail = RebufferPolicy.describe(audioSec, videoSec)
+            val waited = System.currentTimeMillis() - started
+            if (_status.value.state != State.BUFFERING) {
+                // Paused by the user while buffering: resume() restarts the track later.
+                bufferingSinceMs = 0L; bufferingDetail = ""
+                return true
+            }
+            if (state == "error" || state == "aborted") {
+                // The next read reports the reader's error with its category.
+                break
+            }
+            if (RebufferPolicy.ready(audioSec, videoSec, state)) break
+            if (waited > STARVATION_LIMIT_MS) {
+                failStarved(t, waited)
+                return false
+            }
+            Thread.sleep(100)
+        }
+        if (!running) return false
+        val waited = System.currentTimeMillis() - started
+        rebuffers++
+        DiagnosticsLog.i("audio", "Rebuffered", mapOf("ms" to waited, "detail" to bufferingDetail, "rebuffers" to rebuffers))
+        bufferingSinceMs = 0L; bufferingDetail = ""
+        starvedSinceMs = 0L
+        runCatching { t.play() }
+        clock?.markPlayed()
+        update { it.copy(state = State.PLAYING, bufferingSinceMs = 0, bufferingDetail = "", rebuffers = rebuffers) }
+        return true
     }
 
     private fun writeErrorName(code: Int): String = when (code) {
@@ -308,10 +427,13 @@ class AudioEngine(private val session: EngineSession) {
         else -> "code $code"
     }
 
-    private fun playbackLoop(t: AudioTrack) {
+    private fun playbackLoop(t: AudioTrack, startPaused: Boolean) {
         Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
         try {
-            t.play()
+            if (!startPaused) {
+                t.play()
+                clock?.markPlayed()
+            }
         } catch (e: IllegalStateException) {
             running = false
             fail(FailureCategory.AUDIO_INIT, "AudioTrack.play() failed: ${e.message}")
@@ -328,7 +450,27 @@ class AudioEngine(private val session: EngineSession) {
             else -> plan.channelCount * 2L
         }
         var framesSinceStart = 0L
+        val loopStartedNs = System.nanoTime()
+        var lastLevelCheckNs = 0L
         while (running) {
+            if (_status.value.state == State.PLAYING && videoStarved() && !rebuffer(t, "video")) return
+            // Pause before the read-ahead runs dry, while the AudioTrack still holds ~250 ms: an
+            // underrun first would let the clock run on without picture (frames dropped after it).
+            // Not in the first 2 s after a (re)start, when the read-ahead is still filling.
+            val nowNs = System.nanoTime()
+            if (_status.value.state == State.PLAYING && nowNs - loopStartedNs > 2_000_000_000L && nowNs - lastLevelCheckNs > 200_000_000L) {
+                lastLevelCheckNs = nowNs
+                val r = readerStats()
+                if (r != null) {
+                    val hasVideo = r.optInt("videoStream", -1) >= 0
+                    if (RebufferPolicy.low(
+                            r.optDouble("audioQueuedSec", 0.0), r.optInt("audioQueuedPackets"),
+                            if (hasVideo) r.optDouble("videoQueuedSec", 0.0) else null, r.optInt("videoQueuedPackets"),
+                            r.optString("state"),
+                        ) && !rebuffer(t, "read-ahead below ${RebufferPolicy.LOW_WATER_SEC} s")
+                    ) return
+                }
+            }
             buffer.clear()
             val n = NativeBridge.readChunk(session.handle, buffer)
             when {
@@ -345,20 +487,18 @@ class AudioEngine(private val session: EngineSession) {
                     return
                 }
                 n == NativeBridge.READ_WOULD_BLOCK -> {
-                    // Read-ahead is empty: the network is behind. Bounded wait, reported on the dashboard.
+                    // Read-ahead is empty: the network is behind. Pause output and refill (bounded).
                     val now = System.currentTimeMillis()
                     if (starvedSinceMs == 0L) starvedSinceMs = now
-                    val waited = now - starvedSinceMs
-                    longestStarvationMs = maxOf(longestStarvationMs, waited)
-                    if (waited > STARVATION_LIMIT_MS) {
-                        running = false
-                        runCatching { t.pause(); t.flush() }
-                        val reader = runCatching { JSONObject(NativeBridge.stats(session.handle)).optJSONObject("reader") }.getOrNull()
-                        fail(
-                            FailureCategory.BUFFER_STARVATION,
-                            "No audio data for ${waited / 1000} s: waiting for the network " +
-                                "(reader ${reader?.optString("state") ?: "?"}, longest read ${reader?.optLong("longestReadMs") ?: -1} ms)",
-                        )
+                    longestStarvationMs = maxOf(longestStarvationMs, now - starvedSinceMs)
+                    if (_status.value.state == State.PLAYING) {
+                        // Bounded inside; on return the read-ahead has refilled (or the user paused).
+                        if (!rebuffer(t, "audio")) return
+                        continue
+                    }
+                    // Paused (or starting) with nothing read ahead: still bounded.
+                    if (running && starvedSinceMs != 0L && now - starvedSinceMs > STARVATION_LIMIT_MS) {
+                        failStarved(t, now - starvedSinceMs)
                         return
                     }
                     continue
@@ -401,7 +541,14 @@ class AudioEngine(private val session: EngineSession) {
                 if (w < 0) {
                     writeErrors.incrementAndGet()
                     running = false
-                    fail(FailureCategory.AUDIO_WRITE, "AudioTrack.write returned ${writeErrorName(w)} after ${bytesWritten.get()} bytes")
+                    // DEAD_OBJECT: the output stream was torn down under the track (HDMI hot-plug,
+                    // TV or receiver standby, audio policy re-route).
+                    val routing = w == AudioTrack.ERROR_DEAD_OBJECT
+                    fail(
+                        if (routing) FailureCategory.ROUTING else FailureCategory.AUDIO_WRITE,
+                        "AudioTrack.write returned ${writeErrorName(w)} after ${bytesWritten.get()} bytes" +
+                            if (routing) " (the audio output went away: HDMI re-negotiation, or TV/receiver standby)" else "",
+                    )
                     return
                 }
                 if (w == 0) {
@@ -419,6 +566,8 @@ class AudioEngine(private val session: EngineSession) {
                 remaining -= w
                 bytesWritten.addAndGet(w.toLong())
                 framesSinceStart += w / bytesPerFrame
+                // Mode A counts bytes, not frames: no upper bound for the clock there.
+                if (plan.mode != ConcreteMode.RAW) clock?.framesWritten = framesSinceStart
             }
             unitsWritten.incrementAndGet()
         }

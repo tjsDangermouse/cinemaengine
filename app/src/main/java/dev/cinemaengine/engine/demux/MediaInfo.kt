@@ -1,6 +1,7 @@
 package dev.cinemaengine.engine.demux
 
 import dev.cinemaengine.engine.audio.AudioCodecKey
+import dev.cinemaengine.engine.player.Chapter
 import org.json.JSONObject
 
 /** Parsed form of the JSON produced by DemuxEngine::mediaInfoJson (native). */
@@ -10,6 +11,9 @@ data class MediaInfo(
     val durationUs: Long,
     val bitRate: Long,
     val chapterCount: Int,
+    /** The container's start time: packet times are on this clock; seek positions are relative to it. */
+    val startTimeUs: Long,
+    val chapters: List<Chapter>,
     val audio: List<AudioStreamInfo>,
     val video: List<VideoStreamInfo>,
     val subtitleCount: Int,
@@ -41,6 +45,10 @@ data class MediaInfo(
                 durationUs = o.optLong("durationUs", -1),
                 bitRate = o.optLong("bitRate"),
                 chapterCount = o.optInt("chapterCount"),
+                startTimeUs = o.optLong("startTimeUs", 0),
+                chapters = o.optJSONArray("chapters")?.let { a ->
+                    (0 until a.length()).map { i -> a.getJSONObject(i).let { c -> Chapter(c.optLong("startUs"), c.optString("title")) } }
+                }?.sortedBy { it.startUs } ?: emptyList(),
                 audio = audio,
                 video = video,
                 subtitleCount = subs,

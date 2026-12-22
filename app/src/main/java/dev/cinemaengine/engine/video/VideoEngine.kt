@@ -13,6 +13,7 @@ import dev.cinemaengine.engine.diagnostics.DiagnosticsLog
 import dev.cinemaengine.engine.diagnostics.FailureCategory
 import dev.cinemaengine.engine.diagnostics.PlaybackFailure
 import dev.cinemaengine.engine.nativebridge.NativeBridge
+import dev.cinemaengine.engine.player.SyncMonitor
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import java.nio.ByteBuffer
@@ -24,18 +25,22 @@ import java.util.concurrent.TimeUnit
  * Decodes the selected video stream with a hardware MediaCodec onto a Surface.
  *
  * Three threads: the codec callbacks (a HandlerThread), a feeder that moves packets from the native
- * packet reader into input buffers, and a renderer that releases decoded frames against the audio
- * clock: frames more than [LATE_US] behind are dropped and counted, frames due within [EARLY_US]
- * are released with a vsync-aligned timestamp. The audio clock is the master (basic lip-sync;
- * drift monitoring, offset and refresh-rate matching come in Phase 3).
+ * packet reader into input buffers, and a renderer that releases decoded frames against the
+ * presentation clock: frames more than [LATE_US] behind are dropped and counted, frames due within
+ * [EARLY_US] are released with a vsync-aligned timestamp. The clock is the audio master plus the
+ * user's audio delay (see PlaybackController). After a seek, frames before the target are decoded
+ * but not shown (preroll), and the first one at the target is shown at once as a still.
+ * Lip-sync is measured from the display's own render times ([SyncMonitor]).
  */
 class VideoEngine(
     private val session: EngineSession,
     private val config: VideoConfig,
     private val plan: VideoPlan,
     private val surface: Surface,
-    /** Audio clock in µs, or -1 while audio isn't playing (paused, starting, seeking). */
+    /** Presentation clock in µs, or -1 while audio isn't playing (paused, buffering, starting, seeking). */
     private val clockUs: () -> Long,
+    /** Where the clock's value comes from right now, for the log. */
+    private val clockSource: () -> String = { "" },
 ) {
     companion object {
         const val LATE_US = 40_000L
@@ -71,11 +76,27 @@ class VideoEngine(
         val waitingForDataMs: Long = 0,
         val ended: Boolean = false,
         val failure: PlaybackFailure? = null,
+        /** Frames decoded after a seek but before its target, not shown (not counted as dropped). */
+        val prerollFrames: Long = 0,
+        /**
+         * Of [framesDropped], those in the first half second after playback (re)started: the display
+         * needs frames ~one display lag ahead, which the first few after a seek can't be.
+         */
+        val droppedAtStart: Long = 0,
+        /** Measured lip-sync (display render time vs clock): mean and largest error over the last frames, ms. Positive = picture late. */
+        val syncMeanMs: Long = 0,
+        val syncMaxMs: Long = 0,
+        val syncDriftMs: Long = 0,
+        val syncFrames: Long = 0,
+        /** How long after its requested release time the display showed a frame (mean over the window), ms. */
+        val displayLagMs: Long = 0,
     )
 
     private val _stats = MutableStateFlow(Stats(decoder = plan.decoderName, outputLabel = plan.outputLabel))
     val stats: StateFlow<Stats> = _stats
-    private fun update(f: (Stats) -> Stats) { _stats.value = f(_stats.value) }
+    // Several threads update counters (feeder, renderer, codec callbacks): serialise so none is lost.
+    private val statsLock = Any()
+    private fun update(f: (Stats) -> Stats) { synchronized(statsLock) { _stats.value = f(_stats.value) } }
 
     private var codec: MediaCodec? = null
     private val codecThread = HandlerThread("CinemaEngine-video-codec").apply { start() }
@@ -89,6 +110,55 @@ class VideoEngine(
     private val packet: ByteBuffer = ByteBuffer.allocateDirect(16 * 1024 * 1024)
     private var lastFormat = ""
     private var formatChanges = 0L
+
+    /** Frames before this presentation time are decoded but not shown; -1 = none. */
+    @Volatile private var prerollUntilUs = -1L
+    /** Set once the first frame at or after the preroll target has been shown. */
+    @Volatile var firstFramePtsUs: Long = -1L
+        private set
+    /** When the clock first ran after the last start(); 0 = not yet. */
+    @Volatile private var clockStartedNs = 0L
+    // Fire OS reports render times for only some frames (about 5 a second at 1080p), so the
+    // windows are counted in reports, not frames: 48 reports is 2-10 s.
+    private val sync = SyncMonitor(window = 48)
+    private val displayLag = SyncMonitor(window = 48)
+    /** Requested release time (System.nanoTime) by presentation time, to measure the display's lag. */
+    private val releaseAt = java.util.concurrent.ConcurrentHashMap<Long, Long>()
+
+    // Frames are released at their audio time. Releasing them early by the reported display lag
+    // was tried and removed (2026-12-22): on the Fire TV the reported lag rose and fell with the
+    // compensation itself (125-280 ms) and the resulting sync jumped after every pause (+30, -72,
+    // +15 ms). The reports are shown as a diagnostic; the audio delay setting is the correction.
+    /** Last time the clock was seen stopped (paused, buffering, restarting). */
+    @Volatile private var heldAtNs = 0L
+    private val renderListener = MediaCodec.OnFrameRenderedListener { _, ptsUs, renderedNs ->
+        val clock = clockUs()
+        if (clock < 0) {
+            heldAtNs = System.nanoTime()
+            return@OnFrameRenderedListener
+        }
+        // Just after a pause or rebuffer the display's lag spikes (~200 ms for a second on the
+        // Fire TV); following it would over-correct. Those reports are left out.
+        if (System.nanoTime() - heldAtNs < 1_500_000_000L) return@OnFrameRenderedListener
+        val err = SyncMonitor.frameErrorUs(ptsUs, renderedNs, clock, System.nanoTime(), 0)
+        // A frame shown as a still before the clock started, or a stale report: not lip-sync.
+        if (kotlin.math.abs(err) > 2_000_000) return@OnFrameRenderedListener
+        synchronized(sync) {
+            sync.add(err)
+            diag.syncSumUs += err; diag.syncN++
+            releaseAt.remove(ptsUs)?.let {
+                displayLag.add((renderedNs - it) / 1000)
+                diag.lagSumUs += (renderedNs - it) / 1000; diag.lagN++
+            }
+            update {
+                it.copy(
+                    syncMeanMs = sync.meanUs() / 1000, syncMaxMs = sync.maxAbsUs() / 1000,
+                    syncDriftMs = sync.driftUs() / 1000, syncFrames = sync.frames,
+                    displayLagMs = displayLag.meanUs() / 1000,
+                )
+            }
+        }
+    }
 
     private fun fail(category: FailureCategory, message: String) {
         val f = PlaybackFailure(category, message)
@@ -196,6 +266,8 @@ class VideoEngine(
         try {
             c.setCallback(callback, Handler(codecThread.looper))
             c.configure(format, surface, null, 0)
+            runCatching { c.setOnFrameRenderedListener(renderListener, Handler(codecThread.looper)) }
+                .onFailure { DiagnosticsLog.w("video", "Render-time reports unavailable; lip-sync is not measured: ${it.message}") }
             c.start()
         } catch (e: Exception) {
             runCatching { c.release() }
@@ -206,8 +278,17 @@ class VideoEngine(
         return true
     }
 
-    fun start() {
+    /**
+     * Starts feeding and rendering. Frames before [prerollUntilUs] (an accurate seek's target, -1 =
+     * none) are decoded but not shown; the first frame after it is shown at once.
+     */
+    fun start(prerollUntilUs: Long = -1L) {
         if (running || codec == null) return
+        this.prerollUntilUs = prerollUntilUs
+        firstFramePtsUs = -1L
+        clockStartedNs = 0L
+        synchronized(sync) { sync.reset(); displayLag.reset() }
+        releaseAt.clear()
         running = true
         inputEos = false
         feeder = Thread({ feedLoop() }, "CinemaEngine-video-feed").also { it.start() }
@@ -312,6 +393,7 @@ class VideoEngine(
         @Volatile var outFrames = 0L; @Volatile var rendered = 0L; @Volatile var dropped = 0L
         @Volatile var maxLatencyMs = 0L; @Volatile var latencySumMs = 0L; @Volatile var latencyCount = 0L
         @Volatile var nonMonotonic = 0L; @Volatile var lastInPtsUs = -1L; @Volatile var lastOutPtsUs = -1L
+        @Volatile var syncSumUs = 0L; @Volatile var syncN = 0L; @Volatile var lagSumUs = 0L; @Volatile var lagN = 0L
     }
     @Volatile private var diag = Diag()
     private val queuedAt = java.util.concurrent.ConcurrentHashMap<Long, Long>()
@@ -324,12 +406,23 @@ class VideoEngine(
      */
     private fun diagLoop() {
         var stalledSeconds = 0
+        var heldCooldown = 0
         while (running) {
             try { Thread.sleep(1000) } catch (e: InterruptedException) { return }
             val d = diag
             diag = Diag().also { it.lastInPtsUs = d.lastInPtsUs; it.lastOutPtsUs = d.lastOutPtsUs }
+            // Render times are reported for frames still in flight: drop entries that will never come back.
+            val staleNs = System.nanoTime() - 10_000_000_000L
+            queuedAt.entries.removeIf { it.value < staleNs }
+            releaseAt.entries.removeIf { it.value < staleNs }
             val clock = clockUs()
-            if (clock < 0) continue  // paused or (re)starting
+            if (clock < 0) {  // paused or (re)starting
+                heldCooldown = 3
+                continue
+            }
+            // Frames held during a pause or rebuffer make the decode times of the next seconds meaningless.
+            val held = heldCooldown > 0
+            if (heldCooldown > 0) heldCooldown--
             val avgLatency = if (d.latencyCount > 0) d.latencySumMs / d.latencyCount else -1
             val fields = mapOf(
                 "clockUs" to clock, "inPackets" to d.inPackets, "inMbps" to "%.1f".format(d.inBytes * 8 / 1e6),
@@ -337,10 +430,15 @@ class VideoEngine(
                 "avgDecodeMs" to avgLatency, "maxDecodeMs" to d.maxLatencyMs, "outOfOrder" to d.nonMonotonic,
                 "lastInPtsUs" to d.lastInPtsUs, "lastOutPtsUs" to d.lastOutPtsUs,
                 "freeInputs" to inputs.size, "pendingOutputs" to outputs.size, "inFlight" to queuedAt.size,
+                "syncMeanMs" to _stats.value.syncMeanMs, "syncMaxMs" to _stats.value.syncMaxMs, "displayLagMs" to _stats.value.displayLagMs, "lagSamples" to displayLag.count,
+                // This second only (the means above are moving averages): reports, error and lag.
+                "syncReports" to d.syncN, "syncThisSecMs" to (if (d.syncN > 0) d.syncSumUs / d.syncN / 1000 else null),
+                "lagThisSecMs" to (if (d.lagN > 0) d.lagSumUs / d.lagN / 1000 else null),
+                "clockSource" to clockSource(),
             )
             DiagnosticsLog.d("video", "Video second", fields)
             stalledSeconds = if (d.outFrames == 0L) stalledSeconds + 1 else 0
-            if (stalledSeconds == 2 || d.maxLatencyMs > 1500 || d.nonMonotonic > 0) {
+            if (!held && (stalledSeconds == 2 || d.maxLatencyMs > 1500 || d.nonMonotonic > 0)) {
                 DiagnosticsLog.w(
                     "video",
                     when {
@@ -366,25 +464,46 @@ class VideoEngine(
         while (running) {
             val o = outputs.poll(20, TimeUnit.MILLISECONDS) ?: continue
             val c = codec ?: return
+            if (prerollUntilUs >= 0 && o.ptsUs < prerollUntilUs && firstFramePtsUs < 0) {
+                // Before the seek target: decoded only to reach it.
+                runCatching { c.releaseOutputBuffer(o.index, false) }
+                update { it.copy(prerollFrames = it.prerollFrames + 1) }
+                continue
+            }
+            if (firstFramePtsUs < 0) {
+                firstFramePtsUs = o.ptsUs
+                if (clockUs() < 0) {
+                    // Show the picture at the new position right away (also while paused); audio starts against it.
+                    runCatching { c.releaseOutputBuffer(o.index, true) }
+                    update { it.copy(framesRendered = it.framesRendered + 1, lastPtsUs = o.ptsUs) }
+                    DiagnosticsLog.i("video", "First frame", mapOf("ptsUs" to o.ptsUs, "prerollFrames" to _stats.value.prerollFrames))
+                    continue
+                }
+            }
             var released = false
             while (running && !released) {
                 val clock = clockUs()
                 if (clock < 0) {
+                    heldAtNs = System.nanoTime()
                     Thread.sleep(5)  // audio paused or (re)starting: hold the frame
                     continue
                 }
+                if (clockStartedNs == 0L) clockStartedNs = System.nanoTime()
                 val diff = o.ptsUs - clock
                 try {
                     when {
                         diff < -LATE_US -> {
                             c.releaseOutputBuffer(o.index, false)
-                            update { it.copy(framesDropped = it.framesDropped + 1, lastPtsUs = o.ptsUs) }
+                            val atStart = System.nanoTime() - clockStartedNs < 500_000_000L
+                            update { it.copy(framesDropped = it.framesDropped + 1, droppedAtStart = it.droppedAtStart + if (atStart) 1 else 0, lastPtsUs = o.ptsUs) }
                             diag.dropped++
                             released = true
                         }
                         diff > EARLY_US -> Thread.sleep(((diff - EARLY_US) / 1000).coerceIn(1, 10))
                         else -> {
-                            c.releaseOutputBuffer(o.index, System.nanoTime() + diff * 1000)
+                            val at = System.nanoTime() + diff * 1000
+                            releaseAt[o.ptsUs] = at
+                            c.releaseOutputBuffer(o.index, at)
                             update { it.copy(framesRendered = it.framesRendered + 1, avOffsetMs = diff / 1000, lastPtsUs = o.ptsUs) }
                             diag.rendered++
                             released = true

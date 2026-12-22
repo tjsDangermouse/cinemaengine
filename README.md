@@ -11,12 +11,12 @@ A dedicated home-cinema media player for Amazon Fire TV (Fire OS 8 / Android 11,
 | Path | What |
 |---|---|
 | `app/src/main/cpp/` | Native engine (C++17, JNI): FFmpeg demux, audio probe, raw / IEC 61937 / PCM packetisers |
-| `app/src/main/java/dev/cinemaengine/engine/` | Engine modules in Kotlin: `source`, `demux`, `audio`, `clock`, `diagnostics`, `nativebridge` |
+| `app/src/main/java/dev/cinemaengine/engine/` | Engine modules in Kotlin: `source`, `demux`, `audio`, `video`, `clock`, `player` (Player control: seeking, buffering, sync monitoring), `diagnostics`, `nativebridge` |
 | `app/src/main/java/dev/cinemaengine/provider/` | Media providers, separate from the engine: `MediaProvider` interface, original-resource selection, delivery check, and `dlna/` (SSDP, device description, ContentDirectory, DIDL-Lite) |
 | `app/src/main/java/dev/cinemaengine/validation/` | Saved Denon readings (shown next to Mode D) and encrypted recent URLs |
 | `app/src/main/java/dev/cinemaengine/ui/` | Jetpack Compose for TV screens |
 | `native/ffmpeg/build_ffmpeg.sh` | Reproducible FFmpeg build (pinned 7.1.1, SHA-256 verified, LGPL only) |
-| `tools/` | Synthetic test-media generator, mock DLNA server, and output-dump comparison against host FFmpeg |
+| `tools/` | Synthetic test-media generator, lip-sync test film (`make_sync_test.sh`), mock DLNA server, and output-dump comparison against host FFmpeg |
 | `docs/` | Architecture, audio research, hardware test procedure, limitations |
 | `LICENSES/` | Third-party licence notes |
 
@@ -142,8 +142,8 @@ See [docs/HARDWARE_TEST_PROCEDURE.md](docs/HARDWARE_TEST_PROCEDURE.md) for the h
 
 | Phase | Scope | Status |
 |---|---|---|
-| 1 | Audio passthrough validation app | **Built and emulator-verified (see docs/KNOWN_LIMITATIONS.md); awaiting Fire TV + Denon validation** |
-| 2 | FFmpeg demux + MediaCodec video (H.264, HEVC, HDR10, Dolby Vision 5/7/8.1) | Not started; begins only after Phase 1 is validated |
-| 3 | A/V sync, seeking, chapters, refresh-rate matching, failure timeouts | Not started |
+| 1 | Audio passthrough validation app | **Done**: validated on the Fire TV + Denon (docs/KNOWN_LIMITATIONS.md) |
+| 2 | FFmpeg demux + MediaCodec video (H.264, HEVC, HDR10, Dolby Vision 5/7/8.1), frame-rate matching | **Done**: Dolby Vision P8 and converted P7 FEL confirmed on the LG |
+| 3 | A/V sync, accurate seeking, pause, chapters, audio track switching, buffer recovery, audio delay, failure timeouts | **Built and verified on the Fire TV with test films**; lip-sync on the LG/Denon and a full-length film to be checked |
 | 4 | Native Plex API (sign-in, metadata, watch state; direct file only, no transcoding) | Not started. Phase 1 already browses Plex through its DLNA server |
 | 5 | Home-cinema interface | Not started |

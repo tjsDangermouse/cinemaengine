@@ -61,7 +61,11 @@ public:
     VideoPacketInfo lastVideoPacket() const;
     int64_t lastPtsUs() const { return lastPtsUs_.load(); }
     bool lastChunkIsPause() const { return lastIsPause_.load(); }
-    bool seekUs(int64_t posUs);
+    // Repositions to posUs (relative to the container's start time) at the keyframe at or before
+    // it. accurate: audio packets that end before the target are dropped, so audio (and with it
+    // the clock) starts at the target rather than at the keyframe; the video side drops the
+    // decoded frames before it (VideoEngine preroll).
+    bool seekUs(int64_t posUs, bool accurate);
     std::string lastError() const;
     std::string statsJson() const;
     void abort() { reader_->abort(); }
@@ -120,5 +124,8 @@ private:
     std::atomic<int64_t> bytesOut_{0};
     std::atomic<int64_t> demuxErrors_{0};
     std::atomic<int64_t> seeks_{0};
+    int64_t audioSkipBeforeUs_ = -1;
+    int64_t skippedThisSeek_ = 0;  // packet time (stream clock); -1 = deliver everything
+    std::atomic<int64_t> audioPacketsSkippedForSeek_{0};
     int64_t dtshdFallbackBase_ = 0;
 };

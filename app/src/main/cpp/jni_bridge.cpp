@@ -147,8 +147,8 @@ JNIEXPORT jstring JNICALL FN(lastError)(JNIEnv* env, jobject, jlong h) {
     return toJ(env, fromHandle(h)->lastError());
 }
 
-JNIEXPORT jboolean JNICALL FN(seek)(JNIEnv*, jobject, jlong h, jlong posUs) {
-    return fromHandle(h)->seekUs(posUs) ? JNI_TRUE : JNI_FALSE;
+JNIEXPORT jboolean JNICALL FN(seek)(JNIEnv*, jobject, jlong h, jlong posUs, jboolean accurate) {
+    return fromHandle(h)->seekUs(posUs, accurate == JNI_TRUE) ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT jstring JNICALL FN(stats)(JNIEnv* env, jobject, jlong h) {

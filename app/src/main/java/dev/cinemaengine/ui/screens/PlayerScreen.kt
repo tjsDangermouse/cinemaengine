@@ -62,6 +62,7 @@ import dev.cinemaengine.ui.InitialFocus
 import dev.cinemaengine.ui.Palette
 import dev.cinemaengine.ui.PillButton
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 private const val OVERLAY_MS = 6000L
 
@@ -94,9 +95,35 @@ fun PlayerScreen(vm: AppViewModel) {
     }
     val failure = error ?: playerFailure?.toString() ?: status.failure?.toString() ?: video?.failure?.toString()
     val paused = status.state == AudioEngine.State.PAUSED
-    val overlay = now - lastKeyMs < OVERLAY_MS || status.state != AudioEngine.State.PLAYING || failure != null || phase != null
+    // Back hides the controls, even while paused; any other key brings them back.
+    var dismissed by remember { mutableStateOf(false) }
+    val overlay = failure != null || (!dismissed && (now - lastKeyMs < OVERLAY_MS || status.state != AudioEngine.State.PLAYING || phase != null))
     val playPause = remember { FocusRequester() }
+    val audioButton = remember { FocusRequester() }
+    val infoButton = remember { FocusRequester() }
     InitialFocus(playPause, overlay)
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    fun closePanel() {
+        val from = panel
+        panel = null
+        lastKeyMs = System.currentTimeMillis()
+        // Focus goes back to the button that opened the panel, so the remote keeps working; a
+        // frame later, once the panel (which keeps focus while open) has gone.
+        scope.launch {
+            androidx.compose.runtime.withFrameNanos { }
+            runCatching { (if (from == PlayerPanel.INFO) infoButton else audioButton).requestFocus() }
+        }
+    }
+    // Back, in order: close a panel, then hide the controls, then (nothing showing) stop the film,
+    // which the app-wide BackHandler does. Handled here on the key itself: with focus inside a
+    // panel, Compose swallows Back before it reaches a BackHandler (seen on the emulator).
+    val backIsOurs = panel != null || (overlay && failure == null)
+    fun onBack() {
+        if (panel != null) closePanel() else {
+            dismissed = true
+            lastKeyMs = 0
+        }
+    }
     // While the controls are hidden nothing else on screen can take focus, and without a focused
     // node the remote's keys reach nobody: the screen itself holds focus then.
     val root = remember { FocusRequester() }
@@ -112,6 +139,7 @@ fun PlayerScreen(vm: AppViewModel) {
             // A click or tap on the picture shows the controls too (the emulator's mouse).
             .pointerInput(Unit) {
                 detectTapGestures {
+                    dismissed = false
                     lastKeyMs = System.currentTimeMillis()
                     now = lastKeyMs
                 }
@@ -119,8 +147,15 @@ fun PlayerScreen(vm: AppViewModel) {
             .focusRequester(root)
             .focusable()
             .onPreviewKeyEvent { ev ->
+            if (ev.key == Key.Back) {
+                // Acted on at key up, like the system's Back; it never counts as "show the controls".
+                if (!backIsOurs) return@onPreviewKeyEvent false
+                if (ev.type == KeyEventType.KeyUp) onBack()
+                return@onPreviewKeyEvent true
+            }
             if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
             val hidden = !overlay
+            dismissed = false
             lastKeyMs = System.currentTimeMillis()
             now = lastKeyMs
             // The remote's media keys work whether or not the overlay is showing.
@@ -128,7 +163,6 @@ fun PlayerScreen(vm: AppViewModel) {
                 Key.MediaPlayPause, Key.MediaPlay, Key.MediaPause -> { vm.pauseResume(); return@onPreviewKeyEvent true }
                 Key.MediaFastForward -> { vm.seekBy(30_000_000); return@onPreviewKeyEvent true }
                 Key.MediaRewind -> { vm.seekBy(-10_000_000); return@onPreviewKeyEvent true }
-                Key.Back -> if (panel != null) { panel = null; return@onPreviewKeyEvent true }
             }
             if (hidden && panel == null) {
                 // Overlay hidden: Left and Right skip at once; any other key (but Back) only shows the overlay.
@@ -136,7 +170,7 @@ fun PlayerScreen(vm: AppViewModel) {
                     Key.DirectionLeft -> { vm.seekBy(-10_000_000); return@onPreviewKeyEvent true }
                     Key.DirectionRight -> { vm.seekBy(30_000_000); return@onPreviewKeyEvent true }
                 }
-                return@onPreviewKeyEvent ev.key != Key.Back
+                return@onPreviewKeyEvent true
             }
             false
         },
@@ -175,13 +209,13 @@ fun PlayerScreen(vm: AppViewModel) {
         // The Info panel stays up while the controls hide again, so it can be read over the film.
         if (overlay || panel == PlayerPanel.AUDIO) {
             TransportOverlay(
-                vm, failure, paused, playPause, showTitle = panel != PlayerPanel.INFO,
-                onPanel = { panel = if (panel == it) null else it }, modifier = Modifier.align(Alignment.BottomStart),
+                vm, failure, paused, playPause, audioButton, infoButton, showTitle = panel != PlayerPanel.INFO,
+                onPanel = { if (panel == it) closePanel() else panel = it }, modifier = Modifier.align(Alignment.BottomStart),
             )
         }
         when (panel) {
             PlayerPanel.INFO -> InfoPanel(vm, Modifier.align(Alignment.TopEnd))
-            PlayerPanel.AUDIO -> AudioPanel(vm, onDone = { panel = null }, Modifier.align(Alignment.TopEnd))
+            PlayerPanel.AUDIO -> AudioPanel(vm, onDone = { closePanel() }, Modifier.align(Alignment.TopEnd))
             null -> Unit
         }
     }
@@ -193,6 +227,8 @@ private fun TransportOverlay(
     failure: String?,
     paused: Boolean,
     playPause: FocusRequester,
+    audioButton: FocusRequester,
+    infoButton: FocusRequester,
     showTitle: Boolean,
     onPanel: (PlayerPanel) -> Unit,
     modifier: Modifier,
@@ -247,8 +283,8 @@ private fun TransportOverlay(
             Spacer(Modifier.width(24.dp))
             if (failure != null) PillButton("Retry from here", { vm.retryPlayer() }, primary = true)
             Spacer(Modifier.weight(1f))
-            PillButton("Audio", { onPanel(PlayerPanel.AUDIO) }, icon = CinemaIcons.Audio)
-            PillButton("Info", { onPanel(PlayerPanel.INFO) }, icon = CinemaIcons.Info)
+            PillButton("Audio", { onPanel(PlayerPanel.AUDIO) }, Modifier.focusRequester(audioButton), icon = CinemaIcons.Audio)
+            PillButton("Info", { onPanel(PlayerPanel.INFO) }, Modifier.focusRequester(infoButton), icon = CinemaIcons.Info)
             PillButton("", { vm.back() }, icon = CinemaIcons.Stop)
         }
         Text(

@@ -35,7 +35,7 @@ object CinemaIcons {
     val Rewind: ImageVector by lazy { icon("Rewind", "M11 18V6l-8.5 6 8.5 6zm.5-6l8.5 6V6l-8.5 6z") }
     val Forward: ImageVector by lazy { icon("Forward", "M4 18l8.5-6L4 6v12zm9-12v12l8.5-6L13 6z") }
     val SkipNext: ImageVector by lazy { icon("SkipNext", "M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z") }
-    val SkipPrevious: ImageVector by lazy { icon("SkipPrevious", "M6 6h2v12H6zm3.5 6l8.5 6V6z") }
+    val SkipPrevious: ImageVector by lazy { icon("SkipPrevious", "M6 6h2v12H6zM9.5 12l8.5 6V6z") }
     val Audio: ImageVector by lazy {
         icon("Audio", "M7 18h2V6H7v12zm4 4h2V2h-2v20zm-8-8h2v-4H3v4zm12 4h2V6h-2v12zm4-8v4h2v-4h-2z")
     }

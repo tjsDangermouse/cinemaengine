@@ -40,6 +40,7 @@ import dev.cinemaengine.provider.plex.PlexStream
 import dev.cinemaengine.provider.plex.PlexStreamMap
 import dev.cinemaengine.ui.AppViewModel
 import dev.cinemaengine.ui.CinemaIcons
+import dev.cinemaengine.ui.ContinueCard
 import dev.cinemaengine.ui.HeroBackdrop
 import dev.cinemaengine.ui.InitialFocus
 import dev.cinemaengine.ui.LoadingRing
@@ -69,8 +70,9 @@ fun HomeScreen(vm: AppViewModel, featuredKey: String? = null) {
 }
 
 /**
- * The server's home: the featured film (the focused card's, or the first one) with Watch film and
- * Details, then Continue watching and the Recently added rows. The backdrop follows the focus.
+ * The server's home: a featured film from the library with View film, then the Continue watching
+ * and Recently added rows. On a film's page ([featuredKey]) the hero is that film, with Watch film
+ * and the Version, Audio, Subtitles and Details icons, and there are no rows.
  */
 @Composable
 private fun ServerHome(vm: AppViewModel, server: PlexServer, featuredKey: String?) {
@@ -93,9 +95,12 @@ private fun ServerHome(vm: AppViewModel, server: PlexServer, featuredKey: String
             ?: sp.index.takeIf { spotItems != null && it < spotItems.size }
     }
     val spotCard = remember { FocusRequester() }
-    var focused by remember(server.machineId, featuredKey) { mutableStateOf<PlexItem?>(spotIndex?.let { spotItems?.get(it) }) }
     val featuredState = featuredKey?.let { details[it] }
-    val hero = if (filmPage) featuredState?.item else focused ?: rows.firstOrNull()?.second?.firstOrNull()
+    // Home features the newest film not yet started; it stays put while the focus moves along the rows.
+    val films = home.recentlyAdded.filter { it.type == "movie" }
+    val hero = if (filmPage) featuredState?.item else films.firstOrNull { f ->
+        !f.watched && f.progress == null && home.continueWatching.none { it.ratingKey == f.ratingKey }
+    } ?: films.firstOrNull() ?: rows.firstOrNull()?.second?.firstOrNull()
     var panelFor by remember(featuredKey) { mutableStateOf<PlexItem?>(null) }
     var panelStart by remember(featuredKey) { mutableStateOf(FilmPanelStart.DETAILS) }
     val heroDetail = hero?.let { details[it.ratingKey] }
@@ -143,15 +148,24 @@ private fun ServerHome(vm: AppViewModel, server: PlexServer, featuredKey: String
         vm.plex.openItem(item)
     }
 
-    Box(Modifier.fillMaxSize()) {
-        HeroBackdrop(server, hero?.backdropPath, if (filmPage) Modifier.fillMaxSize() else Modifier.fillMaxWidth().height(372.dp))
+    androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize()) {
+        val screenWidth = maxWidth
+        HeroBackdrop(server, hero?.backdropPath, if (filmPage) Modifier.fillMaxSize() else Modifier.fillMaxWidth().height(350.dp))
         // The tab bar stays put; only the hero and the rows below it scroll.
         Column(Modifier.fillMaxSize()) {
         TopNav(vm, if (filmPage) null else NavTab.HOME) // a film page belongs to no tab
         LazyColumn(Modifier.fillMaxWidth().weight(1f), state = list, contentPadding = PaddingValues(bottom = 40.dp)) {
             item {
-                Column(Modifier.padding(start = ContentStart, top = if (filmPage) 48.dp else 22.dp, end = 48.dp).width(if (filmPage) 600.dp else 520.dp)) {
+                Column(Modifier.padding(start = ContentStart, top = if (filmPage) 48.dp else 34.dp, end = 48.dp).width(if (filmPage) 600.dp else 560.dp)) {
                     when {
+                        hero != null && !filmPage -> {
+                            HomeHero(hero)
+                            PillButton(
+                                when (hero.type) { "movie" -> "View film"; "episode" -> "View episode"; "show" -> "View show"; else -> "Open" },
+                                { vm.plex.openItem(hero) }, Modifier.padding(top = 16.dp).focusRequester(watch),
+                                icon = CinemaIcons.Play, primary = true,
+                            )
+                        }
                         hero != null -> {
                             Hero(hero, heroDetail, summaryLines = if (filmPage) 8 else 2)
                             Row(
@@ -227,19 +241,24 @@ private fun ServerHome(vm: AppViewModel, server: PlexServer, featuredKey: String
             }
             if (!filmPage) rows.forEach { (title, items, progress) ->
                 item(key = title) {
-                    Column(Modifier.padding(top = 26.dp)) {
+                    Column(Modifier.padding(top = 22.dp)) {
                         Text(
-                            title, fontSize = 19.sp, fontWeight = FontWeight.SemiBold, color = Palette.Text,
-                            modifier = Modifier.padding(start = ContentStart - 10.dp, bottom = 10.dp),
+                            title, fontSize = 25.sp, fontWeight = FontWeight.SemiBold, color = Palette.Text,
+                            modifier = Modifier.padding(start = ContentStart + 2.dp, bottom = 4.dp),
                         )
+                        // Two Continue watching cards, or four Recently added ones, fill the width; more scroll.
+                        val gap = if (progress) 18.dp else 14.dp
+                        val perScreen = if (progress) 2 else 4
                         LazyRow(
                             state = rowStates.getValue(title),
-                            contentPadding = PaddingValues(start = ContentStart - 10.dp, end = 40.dp, top = 4.dp, bottom = 4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            contentPadding = PaddingValues(horizontal = ContentStart, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(gap),
                         ) {
                             itemsIndexed(items, key = { i, it -> "$i:${it.ratingKey}" }) { i, item ->
                                 val mark = if (spot?.rowTitle == title && spotIndex == i) Modifier.focusRequester(spotCard) else Modifier
-                                StillCard(server, item, { feature(item, title, i) }, mark, showProgress = progress, onFocused = { focused = item })
+                                val width = (screenWidth - ContentStart * 2 - gap * (perScreen - 1)) / perScreen
+                                if (progress) ContinueCard(server, item, { feature(item, title, i) }, mark, width = width)
+                                else StillCard(server, item, { feature(item, title, i) }, mark, width = width)
                             }
                         }
                     }
@@ -267,6 +286,31 @@ private fun OpeningCover() {
         Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color.Black).focusRequester(hold).focusable(),
         contentAlignment = Alignment.Center,
     ) { LoadingRing() }
+}
+
+/** Home's featured film: "From your library" in gold, the title, year and running time, one line of summary. */
+@Composable
+private fun HomeHero(item: PlexItem) {
+    Text(
+        if (item.type == "episode") item.grandparentTitle else "From your library",
+        fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = Palette.Accent, maxLines = 1,
+    )
+    Text(
+        item.title, fontSize = 46.sp, lineHeight = 52.sp, fontWeight = FontWeight.Bold, color = Palette.Text,
+        maxLines = 1, overflow = TextOverflow.Ellipsis,
+    )
+    val meta = listOfNotNull(
+        item.episodeCode,
+        item.year?.toString().takeIf { item.type != "episode" },
+        item.durationMs?.takeIf { it >= 60_000 }?.let { shortDuration(it) },
+    ).joinToString("  ·  ")
+    if (meta.isNotEmpty()) Text(meta, fontSize = 16.sp, color = Palette.Text)
+    if (item.summary.isNotEmpty()) {
+        Text(
+            item.summary, fontSize = 15.sp, lineHeight = 21.sp, color = Palette.Text.copy(alpha = 0.92f),
+            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp),
+        )
+    }
 }
 
 @Composable

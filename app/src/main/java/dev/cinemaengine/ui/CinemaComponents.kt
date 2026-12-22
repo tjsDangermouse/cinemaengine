@@ -194,9 +194,112 @@ fun shortDuration(ms: Long): String {
     return if (m >= 60) "${m / 60}h ${m % 60}m" else "${m}m"
 }
 
+/** The picture for a landscape card: an episode's own still, else the film's backdrop. */
+private fun stillPath(item: PlexItem): String = when (item.type) {
+    "episode" -> item.thumb.ifEmpty { item.backdropPath }
+    else -> item.backdropPath.ifEmpty { item.thumb }
+}
+
+/** "4m remaining" from the resume point, or null without one. */
+fun remainingLine(item: PlexItem): String? {
+    val offset = item.viewOffsetMs?.takeIf { it > 0 } ?: return null
+    val total = item.durationMs ?: return null
+    return "${shortDuration((total - offset).coerceAtLeast(0))} remaining"
+}
+
 /**
- * A home row card: a 16:9 still (a film's backdrop, an episode's own still) with the title below
- * and, when [showProgress] and there is a resume point, a progress bar with "watched / runtime".
+ * The dark, rounded, clickable card of the Home rows. Focused, it gets a gold outline and grows a
+ * little.
+ */
+@Composable
+private fun HomeCard(
+    onClick: () -> Unit,
+    modifier: Modifier,
+    onFocused: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    val shape = RoundedCornerShape(9.dp)
+    var focused by remember { mutableStateOf(false) }
+    val focusedBorder = Border(BorderStroke(2.5.dp, Palette.Accent), shape = shape)
+    Surface(
+        onClick = onClick,
+        modifier = modifier.onFocusChanged {
+            focused = it.hasFocus
+            if (it.hasFocus) onFocused()
+        },
+        shape = ClickableSurfaceDefaults.shape(shape = shape),
+        colors = ClickableSurfaceDefaults.colors(
+            containerColor = Palette.Card, focusedContainerColor = Palette.CardFocused, pressedContainerColor = Palette.CardFocused,
+            contentColor = Palette.Text, focusedContentColor = Palette.Text, pressedContentColor = Palette.Text,
+        ),
+        border = ClickableSurfaceDefaults.border(border = if (focused) focusedBorder else Border.None, focusedBorder = focusedBorder),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.02f),
+    ) { content() }
+}
+
+/** A card's picture, or its title in grey until (or unless) the picture loads. */
+@Composable
+private fun CardPicture(server: PlexServer?, item: PlexItem, modifier: Modifier) {
+    Box(modifier.background(Palette.Panel)) {
+        Text(
+            item.title, fontSize = 12.sp, color = Palette.Muted, textAlign = TextAlign.Center, maxLines = 3, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.align(Alignment.Center).padding(10.dp),
+        )
+        PlexArtwork(server, stillPath(item), 640, Modifier.fillMaxSize())
+        if (item.watched && item.progress == null) {
+            Box(Modifier.align(Alignment.TopEnd).padding(6.dp).size(20.dp).clip(RoundedCornerShape(10.dp)).background(Palette.Accent)) {
+                Text("✓", fontSize = 12.sp, color = Palette.Background, modifier = Modifier.align(Alignment.Center))
+            }
+        }
+    }
+}
+
+/** The title a card shows: the show's name for an episode. */
+private fun cardTitle(item: PlexItem): String =
+    if (item.type == "episode") item.grandparentTitle.ifEmpty { item.title } else item.title
+
+/**
+ * A Continue watching card: the still on the left, then the title, the time left
+ * ("4m remaining") and a gold progress bar.
+ */
+@Composable
+fun ContinueCard(
+    server: PlexServer?,
+    item: PlexItem,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    width: Dp = 600.dp,
+    onFocused: () -> Unit = {},
+) {
+    HomeCard(onClick, modifier.width(width).height(112.dp), onFocused) {
+        Row(Modifier.fillMaxSize()) {
+            CardPicture(
+                server, item,
+                Modifier.padding(4.dp).fillMaxHeight().weight(0.49f).clip(RoundedCornerShape(topStart = 6.dp, bottomStart = 6.dp)),
+            )
+            androidx.compose.foundation.layout.Column(
+                Modifier.weight(0.51f).fillMaxHeight().padding(start = 18.dp, end = 20.dp),
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Text(
+                    cardTitle(item), fontSize = 19.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+                val sub = listOfNotNull(item.episodeCode, remainingLine(item)).joinToString("  ·  ").ifEmpty { null }
+                    ?: item.durationMs?.takeIf { it >= 60_000 }?.let { shortDuration(it) }
+                if (sub != null) Text(sub, fontSize = 14.sp, color = Palette.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
+                item.progress?.let { p ->
+                    Box(Modifier.padding(top = 14.dp).fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)).background(Palette.Text.copy(alpha = 0.16f))) {
+                        Box(Modifier.fillMaxWidth(p).height(6.dp).clip(RoundedCornerShape(3.dp)).background(Palette.Accent))
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * A Recently added card: a wide still with the title and the year (an episode's code) on the
+ * card below it.
  */
 @Composable
 fun StillCard(
@@ -204,63 +307,18 @@ fun StillCard(
     item: PlexItem,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    width: Dp = 180.dp,
-    showProgress: Boolean = false,
+    width: Dp = 293.dp,
     onFocused: () -> Unit = {},
 ) {
-    val shape = RoundedCornerShape(7.dp)
-    var focused by remember { mutableStateOf(false) }
-    val focusedBorder = Border(BorderStroke(3.dp, Palette.Accent), shape = shape)
-    androidx.compose.foundation.layout.Column(modifier.width(width)) {
-        Surface(
-            onClick = onClick,
-            modifier = Modifier.fillMaxWidth().height(width * 9 / 16).onFocusChanged {
-                focused = it.hasFocus
-                if (it.hasFocus) onFocused()
-            },
-            shape = ClickableSurfaceDefaults.shape(shape = shape),
-            colors = ClickableSurfaceDefaults.colors(
-                containerColor = Palette.Panel, focusedContainerColor = Palette.Panel, pressedContainerColor = Palette.Panel,
-            ),
-            border = ClickableSurfaceDefaults.border(border = if (focused) focusedBorder else Border.None, focusedBorder = focusedBorder),
-            scale = ClickableSurfaceDefaults.scale(focusedScale = 1.06f),
-        ) {
-            val path = when (item.type) {
-                "episode" -> item.thumb.ifEmpty { item.backdropPath }
-                else -> item.backdropPath.ifEmpty { item.thumb }
-            }
-            Text(
-                item.title, fontSize = 12.sp, color = Palette.Muted, textAlign = TextAlign.Center, maxLines = 3, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.align(Alignment.Center).padding(10.dp),
-            )
-            PlexArtwork(server, path, 480, Modifier.fillMaxSize())
-            if (item.watched && item.progress == null) {
-                Box(Modifier.align(Alignment.TopEnd).padding(6.dp).size(20.dp).clip(RoundedCornerShape(10.dp)).background(Palette.Accent)) {
-                    Text("✓", fontSize = 12.sp, color = Palette.Background, modifier = Modifier.align(Alignment.Center))
-                }
-            }
-        }
-        Text(
-            when (item.type) {
-                "episode" -> item.grandparentTitle.ifEmpty { item.title }
-                else -> item.title
-            },
-            fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
-            color = if (focused) Palette.Accent else Palette.Text,
-            modifier = Modifier.padding(top = 8.dp, start = 2.dp),
-        )
-        val sub = if (item.type == "episode") listOfNotNull(item.episodeCode, item.title.takeIf { it.isNotEmpty() }).joinToString("  ·  ") else null
-        if (sub != null) Text(sub, fontSize = 11.sp, color = Palette.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 2.dp))
-        val progress = item.progress
-        if (showProgress && progress != null) {
-            Row(Modifier.fillMaxWidth().padding(top = 5.dp, start = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.weight(1f).height(3.dp).clip(RoundedCornerShape(2.dp)).background(Palette.Text.copy(alpha = 0.2f))) {
-                    Box(Modifier.fillMaxWidth(progress).height(3.dp).background(Palette.Accent))
-                }
+    HomeCard(onClick, modifier.width(width), onFocused) {
+        androidx.compose.foundation.layout.Column {
+            CardPicture(server, item, Modifier.fillMaxWidth().height(width * 0.37f).clip(RoundedCornerShape(topStart = 9.dp, topEnd = 9.dp)))
+            androidx.compose.foundation.layout.Column(Modifier.padding(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 8.dp)) {
                 Text(
-                    "${shortDuration(item.viewOffsetMs ?: 0)} / ${shortDuration(item.durationMs ?: 0)}",
-                    fontSize = 10.sp, color = Palette.Text.copy(alpha = 0.75f), maxLines = 1, modifier = Modifier.padding(start = 10.dp),
+                    cardTitle(item), fontSize = 16.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
+                val sub = if (item.type == "episode") listOfNotNull(item.episodeCode, item.title.takeIf { it.isNotEmpty() }).joinToString("  ·  ") else item.year?.toString()
+                Text(sub ?: " ", fontSize = 12.sp, color = Palette.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }

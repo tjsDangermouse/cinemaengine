@@ -47,6 +47,9 @@ object Palette {
     val Background = Color(0xFF0A0908)
     val Panel = Color(0xFF141210)
     val PanelFocused = Color(0xFF2B241B)
+    /** The Home row cards: unfocused and focused fill. */
+    val Card = Color(0xFF191817)
+    val CardFocused = Color(0xFF211E1A)
     /** The gold of "Engine" in the logo. */
     val Accent = Color(0xFFD3B075)
     /** The cream of "Cinema" in the logo. */

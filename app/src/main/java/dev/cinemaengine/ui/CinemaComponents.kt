@@ -100,6 +100,24 @@ fun Badge(text: String, strong: Boolean = false) {
     )
 }
 
+/** The film's picture and sound as outlined tags ("4K UHD", "Dolby Vision", "Dolby Atmos"), on the film page and the Player. */
+@Composable
+fun TechTags(tags: List<String>, modifier: Modifier = Modifier) {
+    if (tags.isEmpty()) return
+    val shape = RoundedCornerShape(6.dp)
+    Row(modifier, horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        tags.forEach { t ->
+            Text(
+                t, fontSize = 13.sp, letterSpacing = 0.4.sp, fontWeight = FontWeight.Medium, color = Palette.TechLine, maxLines = 1,
+                modifier = Modifier
+                    .background(Color.Black.copy(alpha = 0.35f), shape)
+                    .border(BorderStroke(1.dp, Palette.TechLine.copy(alpha = 0.7f)), shape)
+                    .padding(horizontal = 9.dp, vertical = 3.dp),
+            )
+        }
+    }
+}
+
 @Composable
 fun BadgeRow(badges: List<Pair<String, Boolean>>, modifier: Modifier = Modifier) {
     if (badges.isEmpty()) return
@@ -320,6 +338,35 @@ fun StillCard(
                 val sub = if (item.type == "episode") listOfNotNull(item.episodeCode, item.title.takeIf { it.isNotEmpty() }).joinToString("  ·  ") else item.year?.toString()
                 Text(sub ?: " ", fontSize = 12.sp, color = Palette.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
+        }
+    }
+}
+
+/**
+ * A cast member on the film page: a round headshot (their initials until, or unless, it loads),
+ * the name and the character. Focusable so the D-pad can scroll the row; choosing it does nothing yet.
+ */
+@Composable
+fun PersonCard(server: PlexServer?, person: dev.cinemaengine.provider.plex.PlexPerson, modifier: Modifier = Modifier, width: Dp = 128.dp) {
+    HomeCard({}, modifier.width(width), {}) {
+        androidx.compose.foundation.layout.Column(
+            Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 10.dp, start = 8.dp, end = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Box(Modifier.size(width * 0.66f).clip(androidx.compose.foundation.shape.CircleShape).background(Palette.Panel)) {
+                val initials = person.name.split(' ').filter { it.isNotEmpty() }.let { w -> listOfNotNull(w.firstOrNull(), w.drop(1).lastOrNull()) }
+                    .joinToString("") { it.take(1).uppercase() }
+                Text(initials, fontSize = 22.sp, fontWeight = FontWeight.SemiBold, color = Palette.Muted, modifier = Modifier.align(Alignment.Center))
+                PlexArtwork(server, person.thumb.ifEmpty { null }, 200, Modifier.fillMaxSize())
+            }
+            Text(
+                person.name, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center, lineHeight = 16.sp, modifier = Modifier.padding(top = 8.dp),
+            )
+            Text(
+                person.role.ifEmpty { " " }, fontSize = 11.sp, color = Palette.Muted, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center, lineHeight = 14.sp,
+            )
         }
     }
 }

@@ -55,12 +55,15 @@ import java.io.File
  *  2. the storage cache ([ArtworkDiskCache], card-sized JPEGs, kept across restarts);
  *  3. the server: shrunk to card size by Plex's image shrinker ([PlexImageResize]), or, if the
  *     server can't shrink it, the full-size original, shrunk here.
+ * Pictures with transparency (title logos, [keepAlpha]) skip the shrinker, whose answer is a JPEG,
+ * and are decoded and stored with their alpha channel (ARGB 8888, PNG).
  * At most four downloads run at once; storage reads don't wait behind them. Failures are
  * remembered so a broken image is not fetched again on every recomposition.
  */
 object PlexImages {
     private val cache = object : LruCache<String, ImageBitmap>(40 * 1024) {
-        override fun sizeOf(key: String, value: ImageBitmap): Int = (value.width * value.height * 2) / 1024
+        override fun sizeOf(key: String, value: ImageBitmap): Int =
+            (value.width * value.height * (if (value.config == androidx.compose.ui.graphics.ImageBitmapConfig.Argb8888) 4 else 2)) / 1024
     }
     private val failed = java.util.Collections.synchronizedSet(HashSet<String>())
     /** Servers whose image shrinker failed while the original image loaded: originals only, until restart. */
@@ -105,19 +108,23 @@ object PlexImages {
         if (touched.add(key)) background.execute { d.touch(key) }
     }
 
-    suspend fun load(server: PlexServer, path: String, targetWidthPx: Int): ImageBitmap? {
-        val key = "${server.machineId}|$path|$targetWidthPx"
+    fun key(server: PlexServer, path: String, targetWidthPx: Int, keepAlpha: Boolean = false): String =
+        "${server.machineId}|$path|$targetWidthPx" + if (keepAlpha) "|alpha" else ""
+
+    suspend fun load(server: PlexServer, path: String, targetWidthPx: Int, keepAlpha: Boolean = false): ImageBitmap? {
+        val key = key(server, path, targetWidthPx, keepAlpha)
         cache.get(key)?.let { shown(key); return it }
         if (key in failed) return null
-        val stored = disk?.let { d -> withContext(Dispatchers.IO) { d.get(key)?.let { decode(it, targetWidthPx) } } }
+        val stored = disk?.let { d -> withContext(Dispatchers.IO) { d.get(key)?.let { decode(it, targetWidthPx, keepAlpha) } } }
         if (stored != null) return stored.also { cache.put(key, it) }
         return withContext(io) {
             cache.get(key)?.let { return@withContext it }
             try {
-                val (bmp, shrunkBytes) = download(server, path, targetWidthPx)
+                val (bmp, shrunkBytes) = if (keepAlpha) decodeBitmap(server.imageBytes(path), targetWidthPx, true) to null
+                    else download(server, path, targetWidthPx)
                 val image = bmp.asImageBitmap()
                 cache.put(key, image)
-                disk?.put(key, shrunkBytes ?: jpeg(bmp))
+                disk?.put(key, shrunkBytes ?: if (keepAlpha) png(bmp) else jpeg(bmp))
                 image
             } catch (e: Exception) {
                 failed += key
@@ -145,18 +152,18 @@ object PlexImages {
         return decodeBitmap(server.imageBytes(path), targetWidthPx) to null
     }
 
-    private fun decode(bytes: ByteArray, targetWidthPx: Int): ImageBitmap? =
-        runCatching { decodeBitmap(bytes, targetWidthPx).asImageBitmap() }.getOrNull()
+    private fun decode(bytes: ByteArray, targetWidthPx: Int, keepAlpha: Boolean = false): ImageBitmap? =
+        runCatching { decodeBitmap(bytes, targetWidthPx, keepAlpha).asImageBitmap() }.getOrNull()
 
-    /** Decodes at [targetWidthPx] wide (never enlarged), RGB 565. */
-    private fun decodeBitmap(bytes: ByteArray, targetWidthPx: Int): Bitmap {
+    /** Decodes at [targetWidthPx] wide (never enlarged), RGB 565, or ARGB 8888 to [keepAlpha]. */
+    private fun decodeBitmap(bytes: ByteArray, targetWidthPx: Int, keepAlpha: Boolean = false): Bitmap {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
         var sample = 1
         while (bounds.outWidth / (sample * 2) >= targetWidthPx) sample *= 2
         val opts = BitmapFactory.Options().apply {
             inSampleSize = sample
-            inPreferredConfig = Bitmap.Config.RGB_565
+            inPreferredConfig = if (keepAlpha) Bitmap.Config.ARGB_8888 else Bitmap.Config.RGB_565
         }
         val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
             ?: throw IllegalArgumentException("not a decodable image (${bytes.size} bytes)")
@@ -164,6 +171,9 @@ object PlexImages {
         val h = (bmp.height.toLong() * targetWidthPx / bmp.width).toInt().coerceAtLeast(1)
         return Bitmap.createScaledBitmap(bmp, targetWidthPx, h, true).also { if (it !== bmp) bmp.recycle() }
     }
+
+    private fun png(bmp: Bitmap): ByteArray =
+        ByteArrayOutputStream().also { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
 
     private fun jpeg(bmp: Bitmap): ByteArray =
         ByteArrayOutputStream().also { bmp.compress(Bitmap.CompressFormat.JPEG, 88, it) }.toByteArray()
@@ -180,8 +190,11 @@ fun PlexArtwork(
     alpha: Float = 1f,
 ) {
     val key = if (server != null && !path.isNullOrEmpty()) "${server.machineId}|$path|$targetWidthPx" else null
-    val bitmap by produceState(key?.let { PlexImages.cached(it) }, key) {
-        if (server != null && !path.isNullOrEmpty() && value == null) value = PlexImages.load(server, path, targetWidthPx)
+    // Keyed, so a new picture in the same place never starts from the previous one.
+    val bitmap by androidx.compose.runtime.key(key) {
+        produceState(key?.let { PlexImages.cached(it) }, key) {
+            if (server != null && !path.isNullOrEmpty() && value == null) value = PlexImages.load(server, path, targetWidthPx)
+        }
     }
     Box(modifier) {
         bitmap?.let { Image(it, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = contentScale, alpha = alpha) }

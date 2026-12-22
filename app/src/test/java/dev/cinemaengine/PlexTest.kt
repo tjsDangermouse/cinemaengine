@@ -109,6 +109,35 @@ class PlexTest {
         assertEquals("Heat", hubs[0].items.single().title)
     }
 
+    @Test fun parsesCastWritersRatingsAndLogo() {
+        val item = PlexParser.items(PlexParser.container("""{"MediaContainer":{"Metadata":[{
+            "ratingKey":"7","type":"movie","title":"Heat",
+            "Writer":[{"tag":"Michael Mann"}],
+            "Role":[{"tag":"Al Pacino","role":"Vincent Hanna","thumb":"https://metadata-static.plex.tv/a.jpg"},{"tag":"Robert De Niro"},{"tag":""}],
+            "Rating":[{"image":"themoviedb://image.rating","value":7.9,"type":"audience"},
+                      {"image":"rottentomatoes://image.rating.upright","value":"9.4","type":"audience"},
+                      {"image":"imdb://image.rating","value":8.3,"type":"audience"},
+                      {"image":"rottentomatoes://image.rating.ripe","value":8.8,"type":"critic"},
+                      {"image":"","value":5,"type":"critic"}],
+            "Image":[{"type":"coverPoster","url":"/library/metadata/7/thumb/1"},{"type":"clearLogo","url":"/library/metadata/7/clearLogo/2"}]
+        }]}}""")).single()
+        assertEquals(listOf("Michael Mann"), item.writers)
+        assertEquals(listOf("Al Pacino", "Robert De Niro"), item.cast.map { it.name })
+        assertEquals("Vincent Hanna", item.cast[0].role)
+        assertEquals("", item.cast[1].thumb)
+        // IMDb, then Rotten Tomatoes critics before audience, then TMDB; the unnamed score is dropped.
+        assertEquals(listOf("IMDb 8.3", "Rotten Tomatoes 88%", "Audience 94%", "TMDB 7.9"), item.ratings.map { "${it.label} ${it.valueText}" })
+        assertEquals("/library/metadata/7/clearLogo/2", item.logo)
+
+        // Older servers: only the top-level pair.
+        val old = PlexParser.items(PlexParser.container("""{"MediaContainer":{"Metadata":[{"ratingKey":"8","type":"movie","title":"Old",
+            "rating":8.1,"ratingImage":"rottentomatoes://image.rating.ripe","audienceRating":7.6,"audienceRatingImage":"rottentomatoes://image.rating.upright"}]}}""")).single()
+        assertEquals(listOf("Rotten Tomatoes 81%", "Audience 76%"), old.ratings.map { "${it.label} ${it.valueText}" })
+        assertTrue(PlexParser.items(PlexParser.container("""{"MediaContainer":{"Metadata":[{"ratingKey":"9","type":"movie","title":"Bare"}]}}""")).single().let {
+            it.cast.isEmpty() && it.writers.isEmpty() && it.ratings.isEmpty() && it.logo.isEmpty()
+        })
+    }
+
     @Test fun parsesPinUserIdentityAndResources() {
         val pin = PlexParser.pin("""{"id":123456,"code":"ABCD","expiresIn":900,"authToken":null}""")
         assertEquals("ABCD", pin.code)

@@ -60,6 +60,22 @@ class PlexServer(
         PlexParser.items(PlexParser.container(get("/library/metadata/$ratingKey"))).firstOrNull()
             ?: throw PlexHttpException(404, "Plex returned no metadata for item $ratingKey")
 
+    /**
+     * "More like this": the films in the server's related hubs for [ratingKey] (similar films,
+     * more by the director, more with the cast), in hub order, without the film itself.
+     * Servers without the endpoint (404/400) give an empty list.
+     */
+    fun related(ratingKey: String, limit: Int = 20): List<PlexItem> = try {
+        PlexParser.hubs(get("/library/metadata/$ratingKey/related", mapOf("count" to limit)))
+            .flatMap { it.items }
+            .filter { it.type == "movie" && it.ratingKey != ratingKey && it.ratingKey.isNotEmpty() }
+            .distinctBy { it.ratingKey }
+            .take(limit)
+    } catch (e: PlexHttpException) {
+        if (e.code != 404 && e.code != 400) throw e
+        emptyList()
+    }
+
     fun search(query: String, limit: Int = 30): List<PlexHub> =
         PlexParser.hubs(get("/hubs/search", mapOf("query" to query, "limit" to limit, "includeCollections" to 1)))
             .filter { it.items.isNotEmpty() }

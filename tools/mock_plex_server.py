@@ -15,11 +15,17 @@ makes suitable ones), plus a GDM responder so the app can discover it on the LAN
   /:/timeline, /:/scrobble, /:/unscrobble, PUT /library/parts/<id>   recorded and logged
   /library/parts/<id>/<stamp>/file.<ext>   the file itself, with HTTP range support
   /library/metadata/<id>/thumb|art/<n>     <name>-poster / <name>-fanart image beside the file, else generated PNG
+  /library/metadata/<id>/clearLogo/<n>     the title logo (transparent PNG): <name>-logo.png beside the file, else
+                                           drawn in Poppins with Pillow; real films only, none without either
+  /library/metadata/<id>/related           "More like this" hubs: films sharing a genre, then the same studio
+  /people/<slug>.png                       cast headshots (absolute URLs in Role, as Plex gives them)
   /photo/:/transcode?url=<artwork>&width=W  that artwork shrunk to W px wide (needs ffmpeg); logged as IMAGE SHRINK
 
 Real films: a <name>.json beside <name>.mkv (title, year, summary, tagline, genres, directors,
-contentRating, studio) makes the film "real": listed first and alone in Recently added.
-tools/fetch_sample_media.sh builds such a folder from the Blender Foundation's open movies.
+writers, cast [{"name", "role", "photo": false for none}], contentRating, studio) makes the film "real":
+listed first and alone in Recently added. tools/fetch_sample_media.sh builds such a folder from the
+Blender Foundation's open movies. Every film gets made-up ratings (IMDb, Rotten Tomatoes critics and
+audience) in the current `Rating` list form; "Trap: size mismatch" uses the older top-level fields.
 
 Awkward cases, which the app must handle:
   * "Trap: transcode-only"  its part key is a /video/:/transcode/ URL: must be refused, never requested
@@ -43,6 +49,7 @@ import sys
 import threading
 import time
 import zlib
+from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
@@ -68,6 +75,45 @@ def png(w, h, rgb):
         return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xFFFFFFFF)
     return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) + \
         chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b"")
+
+
+FONT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "app", "src", "main", "res", "font", "poppins_bold.ttf")
+
+
+def slug(name):
+    return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
+
+
+def made_up_ratings(rk):
+    """Test values only, the same every run: IMDb out of 10, Rotten Tomatoes as tenths of a percent."""
+    h = int(rk) * 2654435761 & 0xFFFFFFFF
+    return [{"image": "imdb://image.rating", "value": round(5.5 + (h % 35) / 10, 1), "type": "audience"},
+            {"image": "rottentomatoes://image.rating.ripe", "value": round(6 + (h >> 8) % 39 / 10, 1), "type": "critic"},
+            {"image": "rottentomatoes://image.rating.upright", "value": round(6 + (h >> 16) % 37 / 10, 1), "type": "audience"}]
+
+
+@lru_cache(maxsize=64)
+def drawn_png(text, w, h, transparent):
+    """A title logo (gold text on transparency, so it can't be mistaken for the app's text title) or a
+    headshot (initials on a colour), or None without Pillow."""
+    try:
+        from PIL import Image, ImageDraw, ImageFont
+    except ImportError:
+        return None
+    import io
+    font = ImageFont.truetype(FONT, 140 if transparent else 110) if os.path.exists(FONT) else ImageFont.load_default()
+    if transparent:
+        probe_img = ImageDraw.Draw(Image.new("RGBA", (1, 1)))
+        l, t, r, b = probe_img.textbbox((0, 0), text, font=font)
+        img = Image.new("RGBA", (r - l + 20, b - t + 20), (0, 0, 0, 0))
+        ImageDraw.Draw(img).text((10 - l, 10 - t), text, font=font, fill=(232, 178, 84, 255), stroke_width=3, stroke_fill=(90, 50, 10, 255))
+    else:
+        hsh = zlib.crc32(text.encode())
+        img = Image.new("RGB", (w, h), (60 + hsh % 90, 50 + (hsh >> 8) % 80, 40 + (hsh >> 16) % 70))
+        ImageDraw.Draw(img).text((w / 2, h / 2), text, font=font, fill=(248, 242, 230), anchor="mm")
+    out = io.BytesIO()
+    img.save(out, "PNG")
+    return out.getvalue()
 
 
 def plex_resolution(w, h):
@@ -120,7 +166,14 @@ class Library:
                 self.real.append(rk)
                 stem = f.rsplit(".", 1)[0]
                 self.art[rk] = {k: p for k, p in (("thumb", self.find_image(stem, "poster")), ("art", self.find_image(stem, "fanart"))) if p}
-            extra = {"year": 2000 + i} | (side or {})
+            extra = {"year": 2000 + i, "Rating": made_up_ratings(rk)} | (side or {})
+            if side:
+                logo = self.find_image(f.rsplit(".", 1)[0], "logo")
+                if logo or drawn_png(title, 0, 0, True):
+                    self.art[rk]["clearLogo"] = logo or ("draw", title)
+                    extra["Image"] = [{"type": "coverPoster", "url": f"/library/metadata/{rk}/thumb/1"},
+                                      {"type": "background", "url": f"/library/metadata/{rk}/art/1"},
+                                      {"type": "clearLogo", "url": f"/library/metadata/{rk}/clearLogo/{STAMP + 1}"}]
             self.items[rk] = self.meta(rk, "movie", title, media_list, **extra)
             self.films.append(rk)
         if files and not demo:
@@ -132,7 +185,10 @@ class Library:
             self.items["1900"] = self.meta("1900", "movie", "Trap: transcode-only", [m], year=1999)
             next_part += 1
             m = self.media_entry("1901", next_part, first, size_delta=12345)
-            self.items["1901"] = self.meta("1901", "movie", "Trap: size mismatch", [m], year=1999)
+            # Older servers: one critic and one audience score as top-level fields, no Rating list.
+            self.items["1901"] = self.meta("1901", "movie", "Trap: size mismatch", [m], year=1999,
+                                           rating=8.1, ratingImage="rottentomatoes://image.rating.ripe",
+                                           audienceRating=7.6, audienceRatingImage="rottentomatoes://image.rating.upright")
             self.films += ["1900", "1901"]
             # A show with one season and two episodes.
             self.items["300"] = self.meta("300", "show", "Mock Show", [], key="/library/metadata/300/children", childCount=1, leafCount=2)
@@ -163,6 +219,11 @@ class Library:
             out["Genre"] = [{"tag": g} for g in d["genres"]]
         if "directors" in d:
             out["Director"] = [{"tag": g} for g in d["directors"]]
+        if "writers" in d:
+            out["Writer"] = [{"tag": g} for g in d["writers"]]
+        if "cast" in d:
+            # The thumb is filled in per request (an absolute URL on this server, see view()).
+            out["Role"] = [{"tag": c["name"], "role": c.get("role", ""), "photo": c.get("photo", True)} for c in d["cast"]]
         return out
 
     def find_image(self, stem, kind):
@@ -236,8 +297,28 @@ class Library:
         d.update(extra)
         return d
 
-    def view(self, rk, full):
+    def related(self, rk):
+        """Hubs as PMS gives them for /related: films sharing a genre, then more from the studio."""
+        me = self.items[rk]
+        pool = [r for r in (self.real or self.films[:6]) if r != rk]
+        genres = {g["tag"] for g in me.get("Genre", [])}
+        similar = [r for r in pool if genres & {g["tag"] for g in self.items[r].get("Genre", [])}]
+        studio = [r for r in pool if me.get("studio") and self.items[r].get("studio") == me.get("studio") and r not in similar]
+        hubs = [("Similar films", similar), (f"More from {me.get('studio', '')}", studio)]
+        return [{"title": t, "type": "movie", "hubIdentifier": f"movie.related.{n}", "size": len(rks),
+                 "Metadata": [self.view(r, False) for r in rks]} for n, (t, rks) in enumerate(hubs) if rks]
+
+    def view(self, rk, full, base=""):
         d = dict(self.items[rk])
+        if "Role" in d:
+            if full:
+                d["Role"] = [{"tag": c["tag"], "role": c["role"]} | ({"thumb": f"{base}/people/{slug(c['tag'])}.png"} if c["photo"] else {})
+                             for c in d["Role"]]
+            else:
+                d.pop("Role")
+        if not full:
+            for k in ("Writer", "Image"):
+                d.pop(k, None)
         with state_lock:
             if rk in progress:
                 d["viewOffset"] = progress[rk]
@@ -329,10 +410,14 @@ def make_handler(lib, token):
 
         def artwork(self, path):
             """(bytes, content type) of /library/metadata/<id>/thumb|art/<n>, or None."""
-            m = re.match(r"^/library/metadata/(\d+)/(thumb|art)/\d+$", path)
+            m = re.match(r"^/library/metadata/(\d+)/(thumb|art|clearLogo)/\d+$", path)
             if not m:
                 return None
             img = lib.art.get(m.group(1), {}).get(m.group(2))
+            if isinstance(img, tuple):
+                return drawn_png(img[1], 0, 0, True), "image/png"
+            if m.group(2) == "clearLogo" and not img:
+                return None
             if img:
                 with open(img, "rb") as fh:
                     return fh.read(), "image/png" if img.endswith(".png") else "image/jpeg"
@@ -409,7 +494,17 @@ def make_handler(lib, token):
                 return self.send_json(self.paged(lib.episodes, q))
             m = re.match(r"^/library/metadata/(\d+)$", path)
             if m and m.group(1) in lib.items:
-                return self.send_json(self.container([lib.view(m.group(1), True)]))
+                return self.send_json(self.container([lib.view(m.group(1), True, base=f"http://{self.headers.get('Host', 'localhost')}")]))
+            m = re.match(r"^/library/metadata/(\d+)/related$", path)
+            if m and m.group(1) in lib.items:
+                hubs = lib.related(m.group(1))
+                log("INFO", f"RELATED {m.group(1)}: {sum(len(h['Metadata']) for h in hubs)} film(s)")
+                return self.send_json({"MediaContainer": {"size": len(hubs), "Hub": hubs}})
+            m = re.match(r"^/people/([a-z0-9-]+)\.png$", path)
+            if m:
+                initials = "".join(w[:1].upper() for w in m.group(1).split("-")[:1] + m.group(1).split("-")[1:][-1:])
+                h = zlib.crc32(m.group(1).encode())
+                return self.send_image(drawn_png(initials, 300, 300, False) or png(300, 300, (60 + h % 90, 50 + (h >> 8) % 80, 40 + (h >> 16) % 70)), "image/png")
             art = self.artwork(path)
             if art:
                 return self.send_image(*art)

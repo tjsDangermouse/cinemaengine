@@ -81,29 +81,34 @@ art sintel poster-sintel.jpg "${SINTEL_FRAME:-00:06:52}"
 
 cat > "$OUT/tears_of_steel.json" <<'J'
 {"title": "Tears of Steel", "year": 2012, "studio": "Blender Foundation",
- "genres": ["Science Fiction", "Action"], "directors": ["Ian Hubert"],
+ "genres": ["Science Fiction", "Action"], "directors": ["Ian Hubert"], "writers": ["Ian Hubert"],
+ "cast": [{"name": "Derek de Lint", "role": "Old Thom"}, {"name": "Sergio Hasselbaink", "role": "Barley"},
+          {"name": "Rogier Schippers", "role": "Thom"}, {"name": "Vanja Rukavina", "role": "Celia"}],
  "summary": "In a near-future Amsterdam, a group of warriors and scientists gather at the Oude Kerk to stage a crucial event from the past, in a desperate attempt to rescue the world from destructive robots."}
 J
 cat > "$OUT/elephants_dream.json" <<'J'
 {"title": "Elephants Dream", "year": 2006, "studio": "Blender Foundation",
- "genres": ["Animation", "Science Fiction"], "directors": ["Bassam Kurdali"],
+ "genres": ["Animation", "Science Fiction"], "directors": ["Bassam Kurdali"], "writers": ["Pepijn Zwanenberg"],
+ "cast": [{"name": "Tygo Gernandt", "role": "Proog (voice)"}, {"name": "Cas Jansen", "role": "Emo (voice)"}],
  "summary": "Two strange characters explore a capricious and seemingly infinite machine. Proog, the elder, acts as tour guide and protector; Emo, his initially curious companion, grows increasingly sceptical."}
 J
 cat > "$OUT/big_buck_bunny.json" <<'J'
 {"title": "Big Buck Bunny", "year": 2008, "studio": "Blender Foundation",
- "genres": ["Animation", "Comedy"], "directors": ["Sacha Goedegebure"],
+ "genres": ["Animation", "Comedy"], "directors": ["Sacha Goedegebure"], "writers": ["Sacha Goedegebure"],
  "summary": "A large and lovable rabbit deals with three tiny bullies, led by a flying squirrel, who are determined to spoil his happiness."}
 J
 cat > "$OUT/sintel.json" <<'J'
 {"title": "Sintel", "year": 2010, "studio": "Blender Foundation",
- "genres": ["Animation", "Fantasy"], "directors": ["Colin Levy"],
+ "genres": ["Animation", "Fantasy"], "directors": ["Colin Levy"], "writers": ["Esther Wouda", "Martin Lodewijk"],
+ "cast": [{"name": "Halina Reijn", "role": "Sintel (voice)"}, {"name": "Thom Hoffman", "role": "Shaman (voice)", "photo": false}],
  "summary": "A lonely young woman befriends a baby dragon she calls Scales. When he is taken from her, she sets out on a long and dangerous quest to find him."}
 J
 cat > "$OUT/ATTRIBUTION.txt" <<'J'
 Test films and posters: (c) Blender Foundation, www.blender.org. Creative Commons Attribution
 (CC BY 3.0 for Big Buck Bunny, Sintel and Tears of Steel; CC BY 4.0 for the Elephants Dream poster;
 Elephants Dream itself CC BY 2.5). Posters from Wikimedia Commons; backdrops are frames from the films.
-Streams are copied unchanged into MKV; summaries are written for this test library.
+Streams are copied unchanged into MKV; summaries are written for this test library. Cast headshots,
+title logos and ratings are made up by tools/mock_plex_server.py (initials, Poppins, test values).
 J
 echo "Library ready in $OUT:"
 ls -1 "$OUT"

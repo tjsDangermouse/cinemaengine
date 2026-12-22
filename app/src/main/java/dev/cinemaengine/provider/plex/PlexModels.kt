@@ -185,6 +185,12 @@ data class PlexItem(
     val genres: List<String>,
     val directors: List<String>,
     val media: List<PlexMedia>,
+    /** Full metadata only (`/library/metadata/<id>`); list entries leave these empty. */
+    val writers: List<String> = emptyList(),
+    val cast: List<PlexPerson> = emptyList(),
+    val ratings: List<PlexRating> = emptyList(),
+    /** The film's title as a transparent picture (Plex's `clearLogo`), or empty. */
+    val logo: String = "",
 ) {
     /** Films and episodes open a detail page and play; everything else is browsed into. */
     val isPlayable: Boolean get() = type == "movie" || type == "episode" || type == "clip"
@@ -222,6 +228,24 @@ data class PlexItem(
     }
 
     val backdropPath: String get() = art.ifEmpty { grandparentArt }
+}
+
+/** One cast member: [thumb] is usually an absolute URL on Plex's image service, not on the server. */
+data class PlexPerson(val name: String, val role: String, val thumb: String)
+
+/**
+ * A critics' or audience score as Plex gives it: [source] from the image name
+ * (`imdb://image.rating`, `rottentomatoes://image.rating.ripe`...), [value] out of 10.
+ */
+data class PlexRating(val source: String, val audience: Boolean, val value: Double, val image: String) {
+    /** "IMDb 7.4", "Rotten Tomatoes 89%", "Audience 71%" (Rotten Tomatoes' audience score), "TMDB 7.2". */
+    val label: String get() = when (source) {
+        "imdb" -> "IMDb"
+        "rottentomatoes" -> if (audience) "Audience" else "Rotten Tomatoes"
+        "themoviedb" -> "TMDB"
+        else -> if (audience) "Audience" else "Critics"
+    }
+    val valueText: String get() = if (source == "rottentomatoes") "%.0f%%".format(value * 10) else "%.1f".format(value)
 }
 
 data class PlexPage(val items: List<PlexItem>, val start: Int, val returned: Int, val total: Int?) {
@@ -325,7 +349,37 @@ object PlexParser {
         genres = o.arr("Genre").objects().map { it.str("tag") }.filter { it.isNotEmpty() },
         directors = o.arr("Director").objects().map { it.str("tag") }.filter { it.isNotEmpty() },
         media = o.arr("Media").objects().map(::media),
+        writers = o.arr("Writer").objects().map { it.str("tag") }.filter { it.isNotEmpty() },
+        cast = o.arr("Role").objects().mapNotNull { r ->
+            r.str("tag").takeIf { it.isNotEmpty() }?.let { PlexPerson(it, r.str("role"), r.str("thumb")) }
+        },
+        ratings = ratings(o),
+        logo = o.arr("Image").objects().firstOrNull { it.str("type") == "clearLogo" }?.str("url").orEmpty(),
     )
+
+    /**
+     * The `Rating` list of current servers; older ones give only the top-level critic
+     * (`rating`, `ratingImage`) and audience (`audienceRating`, `audienceRatingImage`) pair.
+     * Scores without a known source image are left out (there would be nothing to name them by).
+     */
+    fun ratings(o: JSONObject): List<PlexRating> {
+        fun one(image: String, value: Double?, audience: Boolean): PlexRating? {
+            val v = value?.takeIf { it > 0 && it <= 10 } ?: return null
+            val source = image.substringBefore("://", "").ifEmpty { return null }
+            return PlexRating(source, audience, v, image)
+        }
+        val list = o.arr("Rating").objects().mapNotNull { r -> one(r.str("image"), r.doubleOrNull("value"), r.str("type") == "audience") }
+        val all = list.ifEmpty {
+            listOfNotNull(
+                one(o.str("ratingImage"), o.doubleOrNull("rating"), audience = false),
+                one(o.str("audienceRatingImage"), o.doubleOrNull("audienceRating"), audience = true),
+            )
+        }
+        // IMDb first, then Rotten Tomatoes critics and audience, then the rest; one of each.
+        val order = listOf("imdb", "rottentomatoes", "themoviedb")
+        return all.distinctBy { it.source to it.audience }
+            .sortedWith(compareBy({ order.indexOf(it.source).let { i -> if (i < 0) order.size else i } }, { it.audience }))
+    }
 
     fun media(o: JSONObject): PlexMedia = PlexMedia(
         id = o.longOrNull("id") ?: 0,

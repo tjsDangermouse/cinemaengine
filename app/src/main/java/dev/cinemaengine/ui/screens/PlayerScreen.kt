@@ -67,6 +67,7 @@ import dev.cinemaengine.ui.InitialFocus
 import dev.cinemaengine.ui.LoadingRing
 import dev.cinemaengine.ui.Palette
 import dev.cinemaengine.ui.PillButton
+import dev.cinemaengine.ui.TechTags
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -342,8 +343,23 @@ private fun TransportOverlay(
             .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xD9000000), Color(0xF2000000))))
             .padding(start = 64.dp, end = 64.dp, top = 72.dp, bottom = 36.dp),
     ) {
+        // A Plex film shows its title logo (if Plex has one) and its picture and sound tags, as on its page.
+        val plexKey by vm.plexPlayingKey.collectAsState()
+        val details by vm.plex.details.collectAsState()
+        val server by vm.plex.server.collectAsState()
+        val selectedAudio by vm.selected.collectAsState()
+        val film = plexKey?.let { details[it] }?.takeIf { it.full }
         if (showTitle) Row(verticalAlignment = Alignment.Bottom) {
-            Text(vm.sourceName, fontSize = 24.sp, fontWeight = FontWeight.Light, color = Palette.Text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            Column(Modifier.weight(1f)) {
+                TitleLogo(server, film?.item?.logo.orEmpty(), vm.sourceName, Modifier.padding(bottom = 4.dp).height(64.dp).fillMaxWidth(0.4f)) {
+                    Text(vm.sourceName, fontSize = 24.sp, fontWeight = FontWeight.Light, color = Palette.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                if (film != null) {
+                    // The sound tag follows the track playing, which the Audio panel can change without telling Plex.
+                    val playing = selectedAudio?.let { a -> film.part?.audio?.firstOrNull { it.index == a.index } } ?: film.audio
+                    TechTags(techTags(film, null, playing), Modifier.padding(top = 6.dp))
+                }
+            }
             chapter?.let { Text(it, fontSize = 14.sp, color = Palette.Muted, maxLines = 1, modifier = Modifier.padding(start = 16.dp)) }
         }
         Spacer(Modifier.height(10.dp))
@@ -382,8 +398,6 @@ private fun TransportOverlay(
             Spacer(Modifier.width(24.dp))
             Spacer(Modifier.weight(1f))
             // The same small icons as the film page. Version only for a Plex film with several files.
-            val plexKey by vm.plexPlayingKey.collectAsState()
-            val details by vm.plex.details.collectAsState()
             if ((plexKey?.let { details[it] }?.item?.media?.size ?: 0) > 1) {
                 PillButton("", { onPanel(PlayerPanel.VERSIONS) }, Modifier.focusRequester(versionButton), icon = CinemaIcons.Versions, compact = true, description = "Version")
             }

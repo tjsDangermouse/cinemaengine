@@ -543,6 +543,8 @@ class PlexController(private val app: Application, private val scope: CoroutineS
         val full: Boolean = false,
         /** The user picked [mediaIndex] by hand; otherwise it follows [PlexVersions.best]. */
         val versionChosen: Boolean = false,
+        /** "More like this" on the film page: null until asked for (only the film page asks). */
+        val related: List<PlexItem>? = null,
     ) {
         /** Index of the best-quality version (see [PlexVersions]). */
         val bestMediaIndex: Int get() = PlexVersions.best(item?.media.orEmpty())
@@ -561,6 +563,22 @@ class PlexController(private val app: Application, private val scope: CoroutineS
         if (_details.value[ratingKey] == null) _details.update { it + (ratingKey to DetailState(ratingKey, item = preview)) }
         host.navigate(Screen.PlexDetail(ratingKey))
         reloadDetail(ratingKey)
+        loadRelated(ratingKey)
+    }
+
+    /** The film page's More like this row. A failure only leaves the row out: it is logged, not shown. */
+    private fun loadRelated(ratingKey: String) {
+        val server = _server.value ?: return
+        if (_details.value[ratingKey]?.related != null) return
+        scope.launch(Dispatchers.IO) {
+            val films = try {
+                server.related(ratingKey)
+            } catch (e: Exception) {
+                DiagnosticsLog.w("plex", "Related films not loaded: ${message(e)}", mapOf("ratingKey" to ratingKey))
+                emptyList()
+            }
+            updateDetail(ratingKey) { it.copy(related = films) }
+        }
     }
 
     fun reloadDetail(ratingKey: String) {

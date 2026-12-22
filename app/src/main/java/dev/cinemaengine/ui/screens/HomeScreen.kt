@@ -46,6 +46,7 @@ import dev.cinemaengine.ui.InitialFocus
 import dev.cinemaengine.ui.LoadingRing
 import dev.cinemaengine.ui.NavTab
 import dev.cinemaengine.ui.Palette
+import dev.cinemaengine.ui.PersonCard
 import dev.cinemaengine.ui.PillButton
 import dev.cinemaengine.ui.PlexController
 import dev.cinemaengine.ui.ScreenStart
@@ -60,7 +61,7 @@ val ContentStart = ScreenStart
 /**
  * The app's root: the connected server's home, or the way to connect one. With [featuredKey]
  * (a film chosen anywhere, Home's rows included) it is that film's own page: the same hero and
- * buttons over a full-screen backdrop, with no rows below.
+ * buttons over a full-screen backdrop, then its cast and More like this rows.
  */
 @Composable
 fun HomeScreen(vm: AppViewModel, featuredKey: String? = null) {
@@ -72,7 +73,7 @@ fun HomeScreen(vm: AppViewModel, featuredKey: String? = null) {
 /**
  * The server's home: a featured film from the library with View film, then the Continue watching
  * and Recently added rows. On a film's page ([featuredKey]) the hero is that film, with Watch film
- * and the Version, Audio, Subtitles and Details icons, and there are no rows.
+ * and the Version, Audio, Subtitles and Details icons; below them the film's cast and More like this.
  */
 @Composable
 private fun ServerHome(vm: AppViewModel, server: PlexServer, featuredKey: String?) {
@@ -169,7 +170,7 @@ private fun ServerHome(vm: AppViewModel, server: PlexServer, featuredKey: String
                             )
                         }
                         hero != null -> {
-                            Hero(hero, heroDetail, summaryLines = if (filmPage) 8 else 2)
+                            Hero(hero, heroDetail, server, summaryLines = 6)
                             Row(
                                 Modifier.padding(top = 20.dp).focusGroup(),
                                 horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically,
@@ -237,6 +238,28 @@ private fun ServerHome(vm: AppViewModel, server: PlexServer, featuredKey: String
                         else -> {
                             Text(server.name, fontSize = 40.sp, fontWeight = FontWeight.Bold, color = Palette.Text)
                             Text("Nothing to continue and nothing recently added.", fontSize = 16.sp, color = Palette.Muted)
+                        }
+                    }
+                }
+            }
+            // The film page: who is in it, then films like it (the server's related hubs).
+            val full = heroDetail?.takeIf { it.full }?.item
+            if (filmPage && full != null && full.cast.isNotEmpty()) item(key = "cast") {
+                Column(Modifier.padding(top = 30.dp)) {
+                    Text("Cast", fontSize = 22.sp, fontWeight = FontWeight.SemiBold, color = Palette.Text, modifier = Modifier.padding(start = ContentStart + 2.dp, bottom = 4.dp))
+                    LazyRow(contentPadding = PaddingValues(horizontal = ContentStart, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        itemsIndexed(full.cast, key = { i, p -> "$i:${p.name}" }) { _, person -> PersonCard(server, person) }
+                    }
+                }
+            }
+            val related = heroDetail?.related.orEmpty()
+            if (filmPage && related.isNotEmpty()) item(key = "related") {
+                Column(Modifier.padding(top = 22.dp)) {
+                    Text("More like this", fontSize = 22.sp, fontWeight = FontWeight.SemiBold, color = Palette.Text, modifier = Modifier.padding(start = ContentStart + 2.dp, bottom = 4.dp))
+                    val gap = 14.dp
+                    LazyRow(contentPadding = PaddingValues(horizontal = ContentStart, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(gap)) {
+                        itemsIndexed(related, key = { i, it -> "$i:${it.ratingKey}" }) { _, item ->
+                            StillCard(server, item, { vm.plex.openItem(item) }, width = (screenWidth - ContentStart * 2 - gap * 3) / 4)
                         }
                     }
                 }
@@ -315,15 +338,15 @@ private fun HomeHero(item: PlexItem) {
     }
 }
 
+/** The film page's top: title (or its logo), facts, ratings, summary and credits. */
 @Composable
-private fun Hero(item: PlexItem, detail: PlexController.DetailState?, summaryLines: Int = 2) {
+private fun Hero(item: PlexItem, detail: PlexController.DetailState?, server: PlexServer, summaryLines: Int = 2) {
     if (item.type == "episode") {
         Text(item.grandparentTitle, fontSize = 17.sp, fontWeight = FontWeight.Medium, color = Palette.Accent, maxLines = 1)
     }
-    Text(
-        item.title, fontSize = 44.sp, lineHeight = 50.sp, fontWeight = FontWeight.Bold, color = Palette.Text,
-        maxLines = 2, overflow = TextOverflow.Ellipsis,
-    )
+    TitleLogo(server, item.logo, item.title) {
+        Text(item.title, fontSize = 44.sp, lineHeight = 50.sp, fontWeight = FontWeight.Bold, color = Palette.Text, maxLines = 2, overflow = TextOverflow.Ellipsis)
+    }
     val meta = listOfNotNull(
         item.episodeCode,
         item.year?.toString().takeIf { item.type != "episode" },
@@ -331,13 +354,69 @@ private fun Hero(item: PlexItem, detail: PlexController.DetailState?, summaryLin
         item.contentRating.takeIf { it.isNotEmpty() },
     ).joinToString("  ·  ")
     if (meta.isNotEmpty()) Text(meta, fontSize = 17.sp, color = Palette.Text, modifier = Modifier.padding(top = 2.dp))
-    val tech = techLine(detail?.takeIf { it.full }, item.media.firstOrNull())
-    if (tech.isNotEmpty()) Text(tech, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = Palette.TechLine, modifier = Modifier.padding(top = 4.dp))
+    dev.cinemaengine.ui.TechTags(techTags(detail?.takeIf { it.full }, item.media.firstOrNull()), Modifier.padding(top = 8.dp, bottom = 2.dp))
+    if (item.ratings.isNotEmpty()) Ratings(item.ratings)
     if (item.summary.isNotEmpty()) {
         Text(
             item.summary, fontSize = 15.sp, lineHeight = 21.sp, color = Palette.Text.copy(alpha = 0.92f),
             maxLines = summaryLines, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 8.dp),
         )
+    }
+    // Writers who also directed are named once: "Written and directed by".
+    val both = item.directors.filter { it in item.writers }
+    val credits = listOfNotNull(
+        both.takeIf { it.isNotEmpty() }?.let { "Written and directed by ${it.joinToString(", ")}" },
+        item.directors.filter { it !in both }.takeIf { it.isNotEmpty() }?.let { "Directed by ${it.joinToString(", ")}" },
+        item.writers.filter { it !in both }.takeIf { it.isNotEmpty() }?.let { "Written by ${it.take(3).joinToString(", ")}" },
+    )
+    if (credits.isNotEmpty()) {
+        Text(credits.joinToString("  ·  "), fontSize = 13.sp, color = Palette.Muted, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 8.dp))
+    }
+}
+
+/**
+ * The film's title logo when Plex has one, else [fallback] (the title as text), which also stands
+ * in while the logo loads and stays if it fails. Used on the film page and the Player's controls.
+ */
+@Composable
+fun TitleLogo(
+    server: PlexServer?,
+    logo: String,
+    title: String,
+    modifier: Modifier = Modifier.padding(top = 4.dp, bottom = 6.dp).height(100.dp).fillMaxWidth(0.85f),
+    fallback: @Composable () -> Unit,
+) {
+    val bitmap = if (logo.isEmpty() || server == null) null else {
+        val key = dev.cinemaengine.ui.PlexImages.key(server, logo, LOGO_WIDTH_PX, keepAlpha = true)
+        // Keyed, so another film's page never starts from the previous film's logo.
+        androidx.compose.runtime.key(key) {
+            androidx.compose.runtime.produceState(dev.cinemaengine.ui.PlexImages.cached(key), key) {
+                if (value == null) value = dev.cinemaengine.ui.PlexImages.load(server, logo, LOGO_WIDTH_PX, keepAlpha = true)
+            }.value
+        }
+    }
+    if (bitmap != null) {
+        androidx.compose.foundation.Image(
+            bitmap, contentDescription = title, contentScale = androidx.compose.ui.layout.ContentScale.Fit, alignment = Alignment.CenterStart,
+            modifier = modifier,
+        )
+    } else {
+        fallback()
+    }
+}
+
+private const val LOGO_WIDTH_PX = 800
+
+/** "IMDb 7.4   Rotten Tomatoes 89%   Audience 71%": the source muted, the score bright. */
+@Composable
+private fun Ratings(ratings: List<dev.cinemaengine.provider.plex.PlexRating>) {
+    Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(18.dp), verticalAlignment = Alignment.CenterVertically) {
+        ratings.forEach { r ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(r.label, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = Palette.Accent)
+                Text(r.valueText, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Palette.Text, modifier = Modifier.padding(start = 6.dp))
+            }
+        }
     }
 }
 
@@ -346,15 +425,19 @@ private fun HeroStatus(problem: String?) {
     problem?.let { Text(it, fontSize = 14.sp, color = Palette.Bad, maxLines = 3, modifier = Modifier.padding(top = 10.dp)) }
 }
 
+/** [techTags] as one line: "4K UHD  ·  Dolby Vision  ·  Dolby Atmos" (the version lists). */
+fun techLine(detail: PlexController.DetailState?, listMedia: PlexMedia?): String =
+    techTags(detail, listMedia).joinToString("  ·  ")
+
 /**
- * "4K UHD · Dolby Vision · Dolby Atmos": the picture and sound a film offers, from its full
- * metadata when loaded (HDR and object audio need the streams), else from the list summary.
+ * The picture and sound a film offers, as tags ("4K UHD", "Dolby Vision", "Dolby Atmos"), from its
+ * full metadata when loaded (HDR and object audio need the streams), else from the list summary.
+ * [audio] overrides the track Plex has chosen (the Player passes the one actually playing).
  * Atmos and DTS:X are as Plex names them; the engine checks the bitstream on open.
  */
-fun techLine(detail: PlexController.DetailState?, listMedia: PlexMedia?): String {
-    val media = detail?.media ?: listMedia ?: return ""
+fun techTags(detail: PlexController.DetailState?, listMedia: PlexMedia?, audio: PlexStream? = detail?.audio): List<String> {
+    val media = detail?.media ?: listMedia ?: return emptyList()
     val video = detail?.part?.video
-    val audio = detail?.audio
     val resolution = when (media.videoResolution.lowercase()) {
         "" -> null
         "4k" -> "4K UHD"
@@ -381,7 +464,7 @@ fun techLine(detail: PlexController.DetailState?, listMedia: PlexMedia?): String
         },
         media.audioChannels?.let { PlexMedia.channelsLabel(it) },
     ).joinToString(" ").takeIf { it.isNotEmpty() }
-    return listOfNotNull(resolution, hdr, sound).joinToString("  ·  ")
+    return listOfNotNull(resolution, hdr, sound)
 }
 
 private fun soundName(a: PlexStream): String = when {

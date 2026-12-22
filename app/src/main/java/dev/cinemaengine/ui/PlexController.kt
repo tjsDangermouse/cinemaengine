@@ -1,0 +1,648 @@
+package dev.cinemaengine.ui
+
+import android.app.Application
+import android.content.Context
+import android.net.wifi.WifiManager
+import dev.cinemaengine.engine.diagnostics.DiagnosticsLog
+import dev.cinemaengine.engine.diagnostics.Redact
+import dev.cinemaengine.provider.ResolvedMedia
+import dev.cinemaengine.provider.Resolution
+import dev.cinemaengine.provider.plex.PlexAccount
+import dev.cinemaengine.provider.plex.PlexConnection
+import dev.cinemaengine.provider.plex.PlexConnections
+import dev.cinemaengine.provider.plex.PlexGdm
+import dev.cinemaengine.provider.plex.PlexHttp
+import dev.cinemaengine.provider.plex.PlexHttpException
+import dev.cinemaengine.provider.plex.PlexHub
+import dev.cinemaengine.provider.plex.PlexItem
+import dev.cinemaengine.provider.plex.PlexMedia
+import dev.cinemaengine.provider.plex.PlexPart
+import dev.cinemaengine.provider.plex.PlexSection
+import dev.cinemaengine.provider.plex.PlexServer
+import dev.cinemaengine.provider.plex.PlexServerRecord
+import dev.cinemaengine.provider.plex.PlexStream
+import dev.cinemaengine.provider.plex.PlexTv
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+
+/**
+ * Phase 4: the Plex side of the app. Holds sign-in, server discovery and connection, and the
+ * state of each Plex screen, and turns "play this version" into a [ResolvedMedia] for the engine.
+ * Playback itself stays in [AppViewModel]; this class never touches the engine.
+ */
+class PlexController(private val app: Application, private val scope: CoroutineScope, private val host: Host) {
+
+    /** What the controller needs from the rest of the app. Called on the main thread. */
+    interface Host {
+        fun navigate(s: Screen)
+        fun replace(s: Screen)
+        fun back()
+        fun currentScreen(): Screen
+        fun play(request: PlayRequest)
+    }
+
+    /** One film or episode to open: [analyse] opens the audio test bench instead of playing. */
+    data class PlayRequest(
+        val server: PlexServer,
+        val item: PlexItem,
+        val media: PlexMedia,
+        val part: PlexPart,
+        val resolved: ResolvedMedia,
+        val audio: PlexStream?,
+        val startMs: Long,
+        val analyse: Boolean,
+    )
+
+    val account = PlexAccount(app)
+    private val tv = PlexTv(account.identity)
+
+    private fun now() = System.currentTimeMillis()
+    private fun message(e: Throwable): String = Redact.text(e.message)?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
+
+    private suspend fun onMain(block: () -> Unit) = withContext(Dispatchers.Main) { block() }
+
+    // ------------------------------------------------------------------ account
+
+    data class AccountState(val user: String?, val persistent: Boolean, val problem: String? = null) {
+        val signedIn: Boolean get() = user != null
+    }
+
+    private val _account = MutableStateFlow(AccountState(account.token?.let { account.userName ?: "Plex account" }, account.persistent))
+    val accountState: StateFlow<AccountState> = _account
+
+    data class SignInState(
+        val startedMs: Long,
+        val code: String? = null,
+        val expiresAtMs: Long = 0,
+        val status: String = "",
+        val error: String? = null,
+        val checks: Int = 0,
+    )
+
+    private val _signIn = MutableStateFlow<SignInState?>(null)
+    val signIn: StateFlow<SignInState?> = _signIn
+    private var signInJob: Job? = null
+
+    fun startSignIn() {
+        signInJob?.cancel()
+        _signIn.value = SignInState(now(), status = "Asking plex.tv for a sign-in code…")
+        if (host.currentScreen() != Screen.PlexSignIn) host.navigate(Screen.PlexSignIn)
+        signInJob = scope.launch(Dispatchers.IO) {
+            val pin = try {
+                tv.createPin()
+            } catch (e: Exception) {
+                DiagnosticsLog.e("plex", "Could not get a sign-in code: ${message(e)}")
+                _signIn.update { it?.copy(error = "Could not reach plex.tv: ${message(e)}") }
+                return@launch
+            }
+            val expires = now() + pin.expiresInSec * 1000L
+            _signIn.update { it?.copy(code = pin.code, expiresAtMs = expires, status = "Waiting for the code to be entered") }
+            while (isActive && now() < expires) {
+                delay(2_000)
+                val checked = try {
+                    tv.checkPin(pin.id)
+                } catch (e: Exception) {
+                    _signIn.update { it?.copy(status = "plex.tv did not answer (${message(e)}); trying again") }
+                    continue
+                }
+                _signIn.update { it?.copy(checks = it.checks + 1, status = "Waiting for the code to be entered") }
+                val token = checked.authToken ?: continue
+                _signIn.update { it?.copy(status = "Code accepted; checking the account") }
+                val user = try {
+                    tv.user(token)
+                } catch (e: Exception) {
+                    _signIn.update { it?.copy(error = "plex.tv accepted the code but the account check failed: ${message(e)}") }
+                    return@launch
+                }
+                account.signIn(token, user.displayName)
+                _account.value = AccountState(user.displayName, account.persistent)
+                _signIn.value = null
+                onMain { if (host.currentScreen() == Screen.PlexSignIn) host.back() }
+                refreshServers()
+                return@launch
+            }
+            if (isActive) {
+                DiagnosticsLog.w("plex", "Sign-in code expired unused")
+                _signIn.update { it?.copy(error = "The code expired before it was entered. Choose New code to try again.") }
+            }
+        }
+    }
+
+    fun cancelSignIn() {
+        signInJob?.cancel()
+        signInJob = null
+        _signIn.value = null
+    }
+
+    fun signOut() {
+        account.signOut()
+        _account.value = AccountState(null, account.persistent)
+        _server.value = null
+        refreshServers()
+    }
+
+    // ------------------------------------------------------------------ servers
+
+    data class DiscoveryState(
+        val running: Boolean = false,
+        val startedMs: Long = 0,
+        val windowMs: Long = GDM_WINDOW_MS,
+        val summary: String? = null,
+        val problems: List<String> = emptyList(),
+    )
+
+    private val _discovery = MutableStateFlow(DiscoveryState())
+    val discovery: StateFlow<DiscoveryState> = _discovery
+    private val _servers = MutableStateFlow<List<PlexServerRecord>>(emptyList())
+    val servers: StateFlow<List<PlexServerRecord>> = _servers
+
+    /** Servers from the account (plex.tv), the LAN (GDM) and addresses added by hand, merged by machine id. */
+    fun refreshServers() {
+        if (_discovery.value.running) return
+        _discovery.value = DiscoveryState(running = true, startedMs = now())
+        scope.launch(Dispatchers.IO) {
+            val problems = mutableListOf<String>()
+            val token = account.token
+            val (fromTv, fromGdm, fromManual) = kotlinx.coroutines.coroutineScope {
+                val tvJob = async {
+                    if (token == null) emptyList() else try {
+                        tv.servers(token)
+                    } catch (e: PlexHttpException) {
+                        if (e.code == 401) {
+                            account.signOut()
+                            _account.value = AccountState(null, account.persistent, "plex.tv no longer accepts this sign-in (HTTP 401). Sign in again.")
+                        }
+                        synchronized(problems) { problems += "plex.tv server list: ${message(e)}" }
+                        emptyList()
+                    } catch (e: Exception) {
+                        synchronized(problems) { problems += "plex.tv server list: ${message(e)}" }
+                        emptyList()
+                    }
+                }
+                val gdmJob = async { gdmSearch(problems) }
+                val manualJobs = account.manualServers().map { uri ->
+                    async {
+                        try {
+                            val id = PlexServer.probe(uri, account.identity)
+                            PlexServerRecord(id.machineId, id.name.ifEmpty { uri }, id.version, null, null, false, listOf(PlexConnection(uri, true, false, "address")))
+                        } catch (e: Exception) {
+                            synchronized(problems) { problems += "Server at ${Redact.url(uri)}: ${message(e)}" }
+                            null
+                        }
+                    }
+                }
+                Triple(tvJob.await(), gdmJob.await(), manualJobs.awaitAll().filterNotNull())
+            }
+            val merged = merge(fromTv, fromGdm, fromManual)
+            _servers.value = merged
+            val summary = "${merged.size} server(s): ${fromTv.size} from your Plex account, ${fromGdm.size} answered on the local network (GDM), ${fromManual.size} added by address."
+            DiagnosticsLog.i(
+                "plex", "Server discovery finished",
+                mapOf("servers" to merged.joinToString("; ") { it.toString() }, "problems" to problems.joinToString("; "), "ms" to now() - _discovery.value.startedMs),
+            )
+            _discovery.value = _discovery.value.copy(running = false, summary = summary, problems = problems.toList())
+        }
+    }
+
+    private fun gdmSearch(problems: MutableList<String>): List<PlexServerRecord> {
+        val wifi = app.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager?
+        val lock = runCatching { wifi?.createMulticastLock("cinemaengine-gdm")?.apply { setReferenceCounted(false); acquire() } }.getOrNull()
+        return try {
+            PlexGdm.search(GDM_WINDOW_MS) { r -> DiagnosticsLog.i("plex", "GDM reply", mapOf("name" to r.name, "host" to r.host, "port" to r.port, "version" to r.version)) }
+                .map { r -> PlexServerRecord(r.machineId, r.name, r.version, null, null, false, listOf(PlexConnection(r.uri, true, false, "GDM"))) }
+        } catch (e: Exception) {
+            synchronized(problems) { problems += "Local discovery (GDM): ${message(e)}" }
+            emptyList()
+        } finally {
+            runCatching { lock?.release() }
+        }
+    }
+
+    private fun merge(vararg lists: List<PlexServerRecord>): List<PlexServerRecord> {
+        val byId = LinkedHashMap<String, PlexServerRecord>()
+        lists.forEach { list ->
+            list.forEach { r ->
+                val prev = byId[r.machineId]
+                byId[r.machineId] = if (prev == null) r else prev.copy(
+                    name = prev.name.ifEmpty { r.name },
+                    version = prev.version.ifEmpty { r.version },
+                    owned = prev.owned ?: r.owned,
+                    accessToken = prev.accessToken ?: r.accessToken,
+                    httpsRequired = prev.httpsRequired || r.httpsRequired,
+                    connections = (prev.connections + r.connections).distinctBy { it.uri.lowercase() },
+                )
+            }
+        }
+        val last = account.lastServer
+        return byId.values.sortedWith(
+            compareByDescending<PlexServerRecord> { it.machineId == last }.thenByDescending { it.owned == true }.thenBy { it.name.lowercase() },
+        )
+    }
+
+    data class ConnectAttempt(val connection: PlexConnection, val ok: Boolean, val result: String)
+
+    data class ConnectState(
+        val serverName: String,
+        val running: Boolean,
+        val startedMs: Long,
+        val attempts: List<ConnectAttempt> = emptyList(),
+        val error: String? = null,
+    )
+
+    private val _connect = MutableStateFlow<ConnectState?>(null)
+    val connect: StateFlow<ConnectState?> = _connect
+    private val _server = MutableStateFlow<PlexServer?>(null)
+    val server: StateFlow<PlexServer?> = _server
+
+    /** Tries every usable address of the server at once (3 s each) and keeps the best that answers. */
+    fun openServer(record: PlexServerRecord) {
+        if (_connect.value?.running == true) return
+        _connect.value = ConnectState(record.name, running = true, startedMs = now())
+        scope.launch(Dispatchers.IO) {
+            val lastUri = account.lastConnection(record.machineId)
+            val candidates = PlexConnections.candidates(record)
+                .sortedWith(compareBy<PlexConnections.Candidate> { it.rejected != null }.thenBy { it.connection.uri != lastUri })
+            val attempts = kotlinx.coroutines.coroutineScope {
+                candidates.map { c ->
+                    async {
+                        if (c.rejected != null) return@async ConnectAttempt(c.connection, false, "not tried: ${c.rejected}")
+                        val t0 = now()
+                        try {
+                            val id = PlexServer.probe(c.connection.uri, account.identity)
+                            if (record.machineId.isNotEmpty() && id.machineId != record.machineId) {
+                                ConnectAttempt(c.connection, false, "a different server answered (${id.name.ifEmpty { id.machineId }})")
+                            } else ConnectAttempt(c.connection, true, "answered in ${now() - t0} ms")
+                        } catch (e: Exception) {
+                            ConnectAttempt(c.connection, false, message(e))
+                        }
+                    }
+                }.awaitAll()
+            }
+            attempts.forEach { a ->
+                DiagnosticsLog.log(
+                    if (a.ok) DiagnosticsLog.Level.INFO else DiagnosticsLog.Level.WARN, "plex", "Connection attempt",
+                    mapOf("server" to record.name, "address" to Redact.url(a.connection.uri), "kind" to a.connection.label, "result" to a.result),
+                )
+            }
+            val chosen = attempts.firstOrNull { it.ok }
+            if (chosen == null) {
+                _connect.value = ConnectState(
+                    record.name, running = false, startedMs = _connect.value?.startedMs ?: now(), attempts = attempts,
+                    error = if (candidates.isEmpty()) "Plex lists no address for this server." else "None of the server's addresses answered.",
+                )
+                return@launch
+            }
+            val token = record.accessToken ?: account.token
+            val server = PlexServer(
+                machineId = record.machineId, name = record.name, version = record.version,
+                baseUrl = chosen.connection.uri.trimEnd('/'), token = token, identity = account.identity, connection = chosen.connection,
+            )
+            account.lastServer = record.machineId
+            account.setLastConnection(record.machineId, chosen.connection.uri)
+            DiagnosticsLog.i("plex", "Connected", mapOf("server" to record.name, "via" to chosen.connection.label, "signedIn" to server.signedIn))
+            _server.value = server
+            _browse.value = emptyMap()
+            _details.value = emptyMap()
+            _search.value = SearchState()
+            _home.value = HomeState(loading = true, loadingSinceMs = now())
+            _connect.value = null
+            onMain { host.navigate(Screen.PlexHome) }
+            loadHome()
+        }
+    }
+
+    data class AddServerState(val running: Boolean = false, val problem: String? = null)
+
+    private val _addServer = MutableStateFlow(AddServerState())
+    val addServer: StateFlow<AddServerState> = _addServer
+
+    /** A server typed by address: checked with `/identity`, remembered, then opened. */
+    fun addServer(input: String) {
+        val uri = PlexConnections.manualUri(input) ?: run {
+            _addServer.value = AddServerState(problem = "Not an address: $input")
+            return
+        }
+        if (_addServer.value.running) return
+        _addServer.value = AddServerState(running = true)
+        scope.launch(Dispatchers.IO) {
+            try {
+                val id = PlexServer.probe(uri, account.identity)
+                account.addManualServer(uri)
+                DiagnosticsLog.i("plex", "Server added by address", mapOf("address" to Redact.url(uri), "name" to id.name, "version" to id.version))
+                val known = _servers.value.firstOrNull { it.machineId == id.machineId }
+                val record = known?.copy(connections = (listOf(PlexConnection(uri, true, false, "address")) + known.connections).distinctBy { it.uri.lowercase() })
+                    ?: PlexServerRecord(id.machineId, id.name.ifEmpty { uri }, id.version, null, null, false, listOf(PlexConnection(uri, true, false, "address")))
+                _servers.value = merge(listOf(record), _servers.value)
+                _addServer.value = AddServerState()
+                onMain { host.back() }
+                openServer(record)
+            } catch (e: Exception) {
+                DiagnosticsLog.w("plex", "Server by address not reachable", mapOf("address" to Redact.url(uri), "error" to message(e)))
+                _addServer.value = AddServerState(problem = "${Redact.url(uri)}: ${message(e)}")
+            }
+        }
+    }
+
+    fun forgetManualServers() {
+        account.clearManualServers()
+        refreshServers()
+    }
+
+    // ------------------------------------------------------------------ server home
+
+    data class HomeState(
+        val sections: List<PlexSection> = emptyList(),
+        val continueWatching: List<PlexItem> = emptyList(),
+        val recentlyAdded: List<PlexItem> = emptyList(),
+        val loading: Boolean = false,
+        val loadingSinceMs: Long = 0,
+        val error: String? = null,
+        val rowProblems: List<String> = emptyList(),
+    )
+
+    private val _home = MutableStateFlow(HomeState())
+    val home: StateFlow<HomeState> = _home
+
+    fun loadHome() {
+        val server = _server.value ?: return
+        _home.update { it.copy(loading = true, loadingSinceMs = now(), error = null) }
+        scope.launch(Dispatchers.IO) {
+            val sections = try {
+                server.sections()
+            } catch (e: Exception) {
+                val hint = if (e is PlexHttpException && e.code == 401) {
+                    if (server.signedIn) " The server refused this account's token." else " This server needs a Plex sign-in."
+                } else ""
+                _home.update { it.copy(loading = false, error = "Could not list the libraries: ${message(e)}.$hint") }
+                return@launch
+            }
+            val problems = mutableListOf<String>()
+            val cw = runCatching { server.continueWatching() }.onFailure { problems += "Continue watching: ${message(it)}" }.getOrDefault(emptyList())
+            val ra = runCatching { server.recentlyAdded() }.onFailure { problems += "Recently added: ${message(it)}" }.getOrDefault(emptyList())
+            _home.value = HomeState(sections, cw, ra, loading = false, rowProblems = problems)
+        }
+    }
+
+    // ------------------------------------------------------------------ browse (grids)
+
+    data class BrowseState(
+        val path: String,
+        val title: String,
+        val items: List<PlexItem> = emptyList(),
+        val total: Int? = null,
+        val nextStart: Int = 0,
+        val hasMore: Boolean = true,
+        val loading: Boolean = false,
+        val loadingSinceMs: Long = 0,
+        val error: String? = null,
+    ) {
+        /** Grid position to return to (not part of equality: written on every focus move). */
+        @Volatile var focusIndex: Int = 0
+    }
+
+    private val _browse = MutableStateFlow<Map<String, BrowseState>>(emptyMap())
+    val browse: StateFlow<Map<String, BrowseState>> = _browse
+
+    /** [sectionKey] adds the All / Collections switch for a library section. */
+    fun openBrowse(path: String, title: String, sectionKey: String? = null, replace: Boolean = false) {
+        if (_browse.value[path] == null || _browse.value[path]?.error != null) {
+            _browse.update { it + (path to BrowseState(path, title)) }
+            loadMore(path)
+        }
+        val screen = Screen.PlexBrowse(path, title, sectionKey)
+        if (replace) host.replace(screen) else host.navigate(screen)
+    }
+
+    fun loadMore(path: String) {
+        val server = _server.value ?: return
+        val st = _browse.value[path] ?: return
+        if (st.loading || (!st.hasMore && st.error == null)) return
+        _browse.update { it + (path to st.copy(loading = true, loadingSinceMs = now(), error = null).also { c -> c.focusIndex = st.focusIndex }) }
+        scope.launch(Dispatchers.IO) {
+            val result = runCatching { server.page(path, st.nextStart) }
+            _browse.update { map ->
+                val cur = map[path] ?: return@update map
+                val next = result.fold(
+                    { p -> cur.copy(items = cur.items + p.items, total = p.total, nextStart = p.start + p.returned, hasMore = p.hasMore && p.returned > 0, loading = false) },
+                    { e -> cur.copy(loading = false, error = message(e)) },
+                )
+                next.focusIndex = cur.focusIndex
+                map + (path to next)
+            }
+            result.onFailure { DiagnosticsLog.e("plex", "Browse failed: ${message(it)}", mapOf("path" to path)) }
+        }
+    }
+
+    /** A film or episode opens its detail page; shows, seasons and collections open their children. */
+    fun openItem(item: PlexItem) {
+        if (item.isPlayable) openDetail(item.ratingKey, item)
+        else openBrowse(item.key.ifEmpty { "/library/metadata/${item.ratingKey}/children" }, item.fullTitle)
+    }
+
+    // ------------------------------------------------------------------ detail
+
+    data class DetailState(
+        val ratingKey: String,
+        val item: PlexItem? = null,
+        val loading: Boolean = false,
+        val loadingSinceMs: Long = 0,
+        val error: String? = null,
+        val mediaIndex: Int = 0,
+        val partIndex: Int = 0,
+        /** Busy saving a choice to the server, or the result of the last action. */
+        val notice: String? = null,
+    ) {
+        val media: PlexMedia? get() = item?.media?.getOrNull(mediaIndex)
+        val part: PlexPart? get() = media?.parts?.getOrNull(partIndex)
+        val audio: PlexStream? get() = part?.audio?.let { a -> a.firstOrNull { it.selected } ?: a.firstOrNull { it.default } ?: a.firstOrNull() }
+        val subtitle: PlexStream? get() = part?.subtitles?.firstOrNull { it.selected }
+    }
+
+    private val _details = MutableStateFlow<Map<String, DetailState>>(emptyMap())
+    val details: StateFlow<Map<String, DetailState>> = _details
+
+    private fun updateDetail(rk: String, f: (DetailState) -> DetailState) = _details.update { m -> m[rk]?.let { m + (rk to f(it)) } ?: m }
+
+    fun openDetail(ratingKey: String, preview: PlexItem? = null) {
+        if (_details.value[ratingKey] == null) _details.update { it + (ratingKey to DetailState(ratingKey, item = preview)) }
+        host.navigate(Screen.PlexDetail(ratingKey))
+        reloadDetail(ratingKey)
+    }
+
+    fun reloadDetail(ratingKey: String) {
+        val server = _server.value ?: return
+        updateDetail(ratingKey) { it.copy(loading = true, loadingSinceMs = now(), error = null) }
+        scope.launch(Dispatchers.IO) {
+            try {
+                val item = server.metadata(ratingKey)
+                updateDetail(ratingKey) { st ->
+                    st.copy(
+                        item = item, loading = false,
+                        mediaIndex = st.mediaIndex.coerceIn(0, (item.media.size - 1).coerceAtLeast(0)),
+                        partIndex = 0,
+                    )
+                }
+            } catch (e: Exception) {
+                DiagnosticsLog.e("plex", "Metadata failed: ${message(e)}", mapOf("ratingKey" to ratingKey))
+                updateDetail(ratingKey) { it.copy(loading = false, error = message(e)) }
+            }
+        }
+    }
+
+    fun chooseVersion(rk: String, index: Int) = updateDetail(rk) { it.copy(mediaIndex = index, partIndex = 0, notice = null) }
+    fun choosePart(rk: String, index: Int) = updateDetail(rk) { it.copy(partIndex = index, notice = null) }
+
+    /** Saves the audio track on the server (so other Plex apps use it too) and uses it here. */
+    fun chooseAudio(rk: String, stream: PlexStream) = saveStreamChoice(rk, stream.id, null, "Audio: ${stream.label}")
+
+    /** Saves the subtitle choice on the server; null = off. CinemaEngine does not draw subtitles yet. */
+    fun chooseSubtitle(rk: String, stream: PlexStream?) = saveStreamChoice(rk, null, stream?.id ?: 0L, "Subtitles: ${stream?.label ?: "off"}")
+
+    private fun saveStreamChoice(rk: String, audioId: Long?, subtitleId: Long?, what: String) {
+        val server = _server.value ?: return
+        val st = _details.value[rk] ?: return
+        val part = st.part ?: return
+        // Show the choice at once; the server copy follows.
+        updateDetail(rk) { d ->
+            d.copy(
+                item = d.item?.let { item -> withSelection(item, part.id, audioId, subtitleId) },
+                notice = "$what · saving to Plex…",
+            )
+        }
+        scope.launch(Dispatchers.IO) {
+            val result = runCatching { server.selectStreams(part.id, audioId, subtitleId) }
+            result.onFailure { DiagnosticsLog.w("plex", "Saving the track choice failed: ${message(it)}") }
+            updateDetail(rk) { it.copy(notice = result.fold({ "$what · saved to Plex" }, { e -> "$what · used here, but not saved to Plex: ${message(e)}" })) }
+        }
+    }
+
+    private fun withSelection(item: PlexItem, partId: Long, audioId: Long?, subtitleId: Long?): PlexItem = item.copy(
+        media = item.media.map { m ->
+            m.copy(parts = m.parts.map { p ->
+                if (p.id != partId) p else p.copy(streams = p.streams.map { s ->
+                    when {
+                        audioId != null && s.isAudio -> s.copy(selected = s.id == audioId)
+                        subtitleId != null && s.isSubtitle -> s.copy(selected = s.id == subtitleId)
+                        else -> s
+                    }
+                })
+            })
+        },
+    )
+
+    fun setWatched(rk: String, watched: Boolean) {
+        val server = _server.value ?: return
+        updateDetail(rk) { it.copy(notice = if (watched) "Marking as watched…" else "Marking as unwatched…") }
+        scope.launch(Dispatchers.IO) {
+            val r = runCatching { server.setWatched(rk, watched) }
+            updateDetail(rk) { it.copy(notice = r.fold({ if (watched) "Marked as watched" else "Marked as unwatched" }, { e -> "Could not change the watched state: ${message(e)}" })) }
+            reloadDetail(rk)
+            loadHome()
+        }
+    }
+
+    /** Opens the chosen version for playback ([fromStart] ignores the resume point) or analysis. */
+    fun play(rk: String, fromStart: Boolean, analyse: Boolean = false) {
+        val server = _server.value ?: return
+        val st = _details.value[rk] ?: return
+        val item = st.item ?: return
+        val media = st.media
+        val part = st.part
+        if (media == null || part == null) {
+            updateDetail(rk) { it.copy(notice = "Plex lists no playable file for this item.") }
+            return
+        }
+        when (val r = server.resolve(item, media, part)) {
+            is Resolution.Rejected -> updateDetail(rk) { it.copy(notice = "Not playable: ${r.reason}") }
+            is Resolution.Ok -> {
+                val start = if (fromStart || analyse || st.media?.parts?.size?.let { it > 1 } == true) 0L else item.viewOffsetMs ?: 0L
+                updateDetail(rk) { it.copy(notice = null) }
+                host.play(PlayRequest(server, item, media, part, r.media, st.audio, start, analyse))
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ search
+
+    data class SearchState(
+        val query: String = "",
+        val running: Boolean = false,
+        val startedMs: Long = 0,
+        val hubs: List<PlexHub>? = null,
+        val error: String? = null,
+    )
+
+    private val _search = MutableStateFlow(SearchState())
+    val search: StateFlow<SearchState> = _search
+
+    fun search(query: String) {
+        val server = _server.value ?: return
+        val q = query.trim()
+        if (q.isEmpty()) return
+        _search.value = SearchState(q, running = true, startedMs = now())
+        scope.launch(Dispatchers.IO) {
+            val r = runCatching { server.search(q) }
+            if (_search.value.query != q) return@launch
+            _search.value = r.fold({ SearchState(q, hubs = it) }, { SearchState(q, error = message(it)) })
+        }
+    }
+
+    // ------------------------------------------------------------------ playback progress (timeline)
+
+    /** The Plex item being played, for progress reports. Written by [AppViewModel]'s poll loop only. */
+    class NowPlaying(val server: PlexServer, val ratingKey: String, val durationMs: Long?, val title: String) {
+        var lastState: String? = null
+        var lastReportMs: Long = 0
+        var positionMs: Long = 0
+        var reports: Int = 0
+        var failures: Int = 0
+    }
+
+    private val timelineLock = Mutex()
+
+    /** Sends one progress report in the background, in order. Failures are logged, never shown as playback errors. */
+    fun reportTimeline(np: NowPlaying, state: String, positionMs: Long): Job =
+        scope.launch(Dispatchers.IO) {
+            timelineLock.withLock {
+                try {
+                    np.server.timeline(np.ratingKey, state, positionMs, np.durationMs)
+                    np.reports++
+                    if (state != "playing" || np.reports == 1) {
+                        DiagnosticsLog.i("plex", "Progress reported", mapOf("item" to np.title, "state" to state, "positionMs" to positionMs))
+                    }
+                } catch (e: Exception) {
+                    np.failures++
+                    DiagnosticsLog.w("plex", "Progress report failed: ${message(e)}", mapOf("item" to np.title, "state" to state))
+                }
+            }
+        }
+
+    /** After playback: refresh the resume point and the home rows once [finalReport] has reached the server. */
+    fun onPlaybackEnded(np: NowPlaying, finalReport: Job?) {
+        scope.launch {
+            finalReport?.join()
+            if (_server.value?.machineId == np.server.machineId) {
+                if (_details.value.containsKey(np.ratingKey)) reloadDetail(np.ratingKey)
+                loadHome()
+            }
+        }
+    }
+
+    companion object {
+        const val GDM_WINDOW_MS = 3_000L
+        /** For loading notes: the longest a single Plex request can take. */
+        const val REQUEST_LIMIT_S = (PlexHttp.CONNECT_TIMEOUT_MS + PlexHttp.READ_TIMEOUT_MS) / 1000
+    }
+}

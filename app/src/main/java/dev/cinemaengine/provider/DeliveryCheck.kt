@@ -11,6 +11,7 @@ object DeliveryCheck {
 
     enum class Status(val label: String) {
         ORIGINAL_DECLARED("Original file (declared by server, consistent with delivery)"),
+        ORIGINAL_MATCHED("Original file (Plex part: byte size and container match the server's file record)"),
         UNVERIFIED("Original delivery could not be verified"),
         SUSPECT("Delivery differs from what was advertised: possibly converted"),
         TRANSCODED("Server reports the delivered stream as converted"),
@@ -48,9 +49,11 @@ object DeliveryCheck {
         var suspect = false
         val res = resolved?.resource
         val headerFlags = http.dlnaContentFeatures?.let { DlnaFlags.parse(it) }
+        val plexPart = resolved?.evidence == OriginalEvidence.PLEX_PART
 
         val advertised = buildList {
             if (res != null) {
+                if (plexPart) add("Plex file record")
                 add("MIME ${res.mimeType}")
                 res.size?.let { add("size $it B") }
                 res.duration?.let { add("duration $it") }
@@ -102,13 +105,17 @@ object DeliveryCheck {
         if (http.rangeSupported == false) findings += "Server does not support byte ranges: seeking will fail."
 
         val declaredOriginal = res?.dlna?.conversionIndicator == 0 || headerFlags?.conversionIndicator == 0
+        // A Plex part is the file itself: the same byte count as the file Plex indexed is the proof.
+        val plexMatched = plexPart && res?.size != null && res.size > 0 && http.contentLength == res.size
         val status = when {
             suspect -> Status.SUSPECT
+            plexMatched -> Status.ORIGINAL_MATCHED
             declaredOriginal -> Status.ORIGINAL_DECLARED
             else -> Status.UNVERIFIED
         }
         if (status == Status.UNVERIFIED) {
-            findings += "Neither the resource nor the HTTP response carries DLNA.ORG_CI; size and container are consistent with the advertised file."
+            findings += if (plexPart) "Plex did not record this file's size, so the delivered bytes can't be matched against it."
+            else "Neither the resource nor the HTTP response carries DLNA.ORG_CI; size and container are consistent with the advertised file."
         }
         return Report(status, findings, advertised, delivered)
     }

@@ -140,7 +140,7 @@ fun AppHeader() {
             modifier = Modifier.width(220.dp).padding(bottom = 4.dp),
         )
         Text(
-            "Phase 3 (sync and reliability): exact seeking, chapters, track switching, buffering, audio delay  ·  v${dev.cinemaengine.BuildConfig.VERSION_NAME}",
+            "Phase 4 (Plex): sign-in, libraries, search, resume and watched state, original files only  ·  v${dev.cinemaengine.BuildConfig.VERSION_NAME}",
             fontSize = 13.sp, color = Palette.Muted,
         )
     }

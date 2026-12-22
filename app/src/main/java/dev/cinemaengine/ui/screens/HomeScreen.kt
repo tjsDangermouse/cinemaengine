@@ -51,30 +51,25 @@ fun HomeScreen(vm: AppViewModel) {
     val servers by vm.servers.collectAsState()
     val disc by vm.discoveryState.collectAsState()
     val session by vm.session.collectAsState()
+    val plexServers by vm.plex.servers.collectAsState()
     val first = remember { FocusRequester() }
     // Re-focus when servers first appear, so the remote lands on the server rather than a moved button.
-    InitialFocus(first, servers.isNotEmpty())
+    InitialFocus(first, plexServers.isNotEmpty())
     val now = rememberNow(disc.running)
 
     Row(Modifier.fillMaxSize().padding(horizontal = 48.dp, vertical = 32.dp), horizontalArrangement = Arrangement.spacedBy(40.dp)) {
         Column(Modifier.width(380.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            SectionTitle("Media servers (DLNA)")
-            if (servers.isEmpty()) {
+            PlexServersPanel(vm, first)
+            Spacer(Modifier.height(6.dp))
+            SectionTitle("DLNA media servers")
+            servers.forEach { d ->
                 FocusButton(
-                    if (disc.running) "Searching…" else "Search again",
-                    { vm.discoverServers() }, Modifier.fillMaxWidth().focusRequester(first), enabled = !disc.running,
+                    d.friendlyName, { vm.openServer(d) }, Modifier.fillMaxWidth(),
+                    subtitle = listOf(d.modelName, d.host).filter { it.isNotBlank() }.joinToString(" · "),
                 )
-            } else {
-                servers.forEachIndexed { i, d ->
-                    FocusButton(
-                        d.friendlyName, { vm.openServer(d) },
-                        Modifier.fillMaxWidth().then(if (i == 0) Modifier.focusRequester(first) else Modifier),
-                        subtitle = listOf(d.modelName, d.host).filter { it.isNotBlank() }.joinToString(" · "),
-                    )
-                }
-                FocusButton(if (disc.running) "Searching…" else "Search again", { vm.discoverServers() }, Modifier.fillMaxWidth(), enabled = !disc.running)
             }
-            FocusButton("Add server by address", { vm.navigate(Screen.AddServer) }, Modifier.fillMaxWidth())
+            FocusButton(if (disc.running) "Searching for DLNA servers…" else "Search for DLNA servers again", { vm.discoverServers() }, Modifier.fillMaxWidth(), enabled = !disc.running)
+            FocusButton("Add DLNA server by address", { vm.navigate(Screen.AddServer) }, Modifier.fillMaxWidth())
             if (session != null) {
                 FocusButton("Back to open film", { vm.navigate(Screen.Tracks) }, Modifier.fillMaxWidth(), subtitle = vm.sourceName)
             }
@@ -88,7 +83,10 @@ fun HomeScreen(vm: AppViewModel) {
         }
 
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
-            SectionTitle("Server discovery")
+            PlexStatusPanel(vm)
+            OpenStatusPanel(vm)
+            MessagePanel(vm)
+            SectionTitle("DLNA discovery")
             val r = disc.result
             when {
                 disc.running -> Text(
@@ -105,8 +103,6 @@ fun HomeScreen(vm: AppViewModel) {
                 Note("Nothing found. Check: Plex Settings > DLNA > Enable the DLNA server; the Fire TV and server on the same network/VLAN; " +
                     "router not blocking multicast (IGMP snooping). Or add the server by address (Plex uses port 32469).")
             }
-            OpenStatusPanel(vm)
-            MessagePanel(vm)
 
             val recents = vm.recentSources.urls()
             if (recents.isNotEmpty()) {
@@ -118,9 +114,9 @@ fun HomeScreen(vm: AppViewModel) {
 
             SectionTitle("Before testing")
             Note("1. Fire TV Settings > Display & Sounds > Audio > Surround Sound: Best Available.")
-            Note("2. Plex Media Server: Settings > DLNA > Enable the DLNA server.")
-            Note("3. Pick the server, browse to a film, choose an audio track and an output method, press Start.")
-            Note("4. Read the Denon's input signal info and record it. Only that confirms passthrough.")
+            Note("2. Plex: sign in, pick your server, choose a film and press Play. The original file is streamed; nothing is transcoded.")
+            Note("3. DLNA (fallback): Plex Settings > DLNA > Enable the DLNA server, then pick the DLNA server above.")
+            Note("4. For audio tests, use Analyse streams, choose a track and an output method, then read the Denon's input signal info and record it. Only that confirms passthrough.")
             SectionTitle("Engine")
             Note(vm.ffmpegInfo.take(300))
         }

@@ -48,6 +48,7 @@ import dev.cinemaengine.provider.Resolution
 import dev.cinemaengine.provider.dlna.DlnaDevice
 import dev.cinemaengine.provider.dlna.DlnaDiscovery
 import dev.cinemaengine.provider.dlna.DlnaProvider
+import dev.cinemaengine.provider.plex.PlexStreamMap
 import dev.cinemaengine.validation.RecentSources
 import dev.cinemaengine.validation.ValidationRecord
 import dev.cinemaengine.validation.ValidationStore
@@ -75,6 +76,15 @@ sealed interface Screen {
     data object Capabilities : Screen
     data object Results : Screen
     data object Log : Screen
+
+    // Phase 4: Plex
+    data object PlexSignIn : Screen
+    data object PlexAddServer : Screen
+    data object PlexHome : Screen
+    data object PlexSearch : Screen
+    /** A grid of items at [path]; [sectionKey] adds the All / Collections switch of a library. */
+    data class PlexBrowse(val path: String, val title: String, val sectionKey: String? = null) : Screen
+    data class PlexDetail(val ratingKey: String) : Screen
 }
 
 class AppViewModel(app: Application) : AndroidViewModel(app) {
@@ -84,6 +94,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         const val DISPLAY_SWITCH_TIMEOUT_MS = 8_000L
         const val DISPLAY_AUDIO_RELOCK_MS = 1_500L
         const val AUDIO_PASSTHROUGH_TIMEOUT_MS = 10_000L
+        const val PLEX_PROGRESS_INTERVAL_MS = 10_000L
     }
 
     val store = ValidationStore(app)
@@ -204,9 +215,27 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     val ffmpegInfo: String = runCatching { NativeBridge.nativeVersionInfo() }.getOrElse { "native library failed to load: ${it.message}" }
 
+    // ------------------------------------------------------------------ Plex (Phase 4)
+
+    val plex = PlexController(app, viewModelScope, object : PlexController.Host {
+        override fun navigate(s: Screen) = this@AppViewModel.navigate(s)
+        override fun replace(s: Screen) {
+            _screen.value = s
+        }
+        override fun back() {
+            this@AppViewModel.back()
+        }
+        override fun currentScreen(): Screen = _screen.value
+        override fun play(request: PlexController.PlayRequest) = playPlex(request)
+    })
+
+    /** The Plex item on the Player, for progress reports; null when playing anything else. */
+    @Volatile private var plexNowPlaying: PlexController.NowPlaying? = null
+
     init {
         DiagnosticsLog.i("app", "CinemaEngine started", mapOf("ffmpeg" to ffmpegInfo))
         refreshCapabilities()
+        plex.refreshServers()
         discoverServers()
         viewModelScope.launch {
             var tick = 0
@@ -224,6 +253,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     _status.value = e.status.value
                 }
                 runCatching { DiagnosticsLog.ingestNative(NativeBridge.drainLogs()) }
+                plexNowPlaying?.let { reportPlexProgress(it) }
                 if (++tick % 4 == 0) pollNetwork()
                 delay(250)
             }
@@ -263,7 +293,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (_screen.value == Screen.Dashboard) stop()
         // The display keeps the film's rate after Stop (less distracting while testing); the next
         // film switches it if it needs another rate, and Fire OS restores its own mode when the app closes.
-        if (_screen.value == Screen.Player) stopPlayer()
+        if (_screen.value == Screen.Player) {
+            stopPlayer()
+            endPlexPlayback()
+        }
+        if (_screen.value == Screen.PlexSignIn) plex.cancelSignIn()
         _screen.value = prev
         return true
     }
@@ -388,7 +422,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         openSource(name, direct) { HttpMediaSource(url) }
     }
 
-    private fun openSource(name: String, resolved: ResolvedMedia, factory: () -> MediaSource) {
+    /**
+     * Opens a stream and probes it. [onOpened] decides what follows (default: the track screen,
+     * plus any launch-intent automation).
+     */
+    private fun openSource(name: String, resolved: ResolvedMedia, onOpened: ((EngineSession) -> Unit)? = null, factory: () -> MediaSource) {
         closeSession()
         _openFailure.value = null
         _opening.value = OpenProgress(name, System.currentTimeMillis(), OPEN_TIMEOUT_MS)
@@ -408,7 +446,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 is DemuxEngine.OpenResult.Ok -> {
                     val report = DeliveryCheck.evaluate(resolved, result.session.source.stats(), result.session.info)
                     DiagnosticsLog.log(
-                        if (report.status == DeliveryCheck.Status.ORIGINAL_DECLARED) DiagnosticsLog.Level.INFO else DiagnosticsLog.Level.WARN,
+                        if (report.status == DeliveryCheck.Status.ORIGINAL_DECLARED || report.status == DeliveryCheck.Status.ORIGINAL_MATCHED) DiagnosticsLog.Level.INFO else DiagnosticsLog.Level.WARN,
                         "delivery", "Delivery check: ${report.status.label}",
                         mapOf(
                             "evidence" to resolved.evidence.name, "findings" to report.findings.joinToString(" | "),
@@ -424,8 +462,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     _delivery.value = report
                     _session.value = result.session
                     lastNetSample = null
-                    navigate(Screen.Tracks)
-                    applyAutoStart(result.session)
+                    if (onOpened != null) onOpened(result.session) else {
+                        navigate(Screen.Tracks)
+                        applyAutoStart(result.session)
+                    }
                 }
                 is DemuxEngine.OpenResult.Failed -> _openFailure.value = result.failure
             }
@@ -446,7 +486,72 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (a.dump) dumpOutput() else if (a.start) start()
     }
 
+    /**
+     * Opens a Plex film or episode and plays it from [PlexController.PlayRequest.startMs] with the
+     * audio track chosen in Plex (mapped to FFmpeg's stream), or opens the audio test bench.
+     */
+    fun playPlex(req: PlexController.PlayRequest) {
+        val name = req.item.fullTitle
+        openSource(name, req.resolved, onOpened = { s ->
+            if (req.analyse) {
+                navigate(Screen.Tracks)
+                return@openSource
+            }
+            val m = PlexStreamMap.audioIndex(req.audio, req.part.audio, s.info.audio.map { Triple(it.index, it.codec, it.language) })
+            val stream = m.index?.let { i -> s.info.audio.firstOrNull { it.index == i } }
+            DiagnosticsLog.i(
+                "plex", "Playing from Plex",
+                mapOf(
+                    "item" to name, "audioChosenInPlex" to req.audio?.label, "audioStream" to m.how,
+                    "startMs" to req.startMs, "version" to req.media.label,
+                ),
+            )
+            plexNowPlaying = PlexController.NowPlaying(req.server, req.item.ratingKey, req.part.durationMs ?: req.item.durationMs, name)
+            playFilm(stream, startUs = req.startMs * 1000)
+        }) { HttpMediaSource(req.resolved.url, req.resolved.requestHeaders) }
+    }
+
+    /** Called every 250 ms: reports the Plex item's progress on a state change and every 10 s. */
+    private fun reportPlexProgress(np: PlexController.NowPlaying) {
+        if (_screen.value != Screen.Player) return
+        val s = _session.value ?: return
+        val st = _status.value
+        val state = when (st.state) {
+            AudioEngine.State.PLAYING -> "playing"
+            AudioEngine.State.PAUSED -> "paused"
+            AudioEngine.State.BUFFERING, AudioEngine.State.STARTING -> "buffering"
+            AudioEngine.State.ENDED -> "stopped"
+            else -> return
+        }
+        if (st.positionUs >= 0) np.positionMs = ((st.positionUs - s.info.startTimeUs) / 1000).coerceAtLeast(0)
+        if (state == "stopped" && np.lastState == "stopped") return
+        val now = System.currentTimeMillis()
+        if (state != np.lastState || now - np.lastReportMs >= PLEX_PROGRESS_INTERVAL_MS) {
+            np.lastState = state
+            np.lastReportMs = now
+            plex.reportTimeline(np, state, np.positionMs)
+        }
+    }
+
+    /** Leaving a Plex film: a final "stopped" report with the last position, then the resume point is refreshed. */
+    private fun endPlexPlayback() {
+        val np = plexNowPlaying ?: return
+        plexNowPlaying = null
+        val job = if (np.lastState != "stopped" && np.lastState != null) plex.reportTimeline(np, "stopped", np.positionMs) else null
+        np.lastState = "stopped"
+        DiagnosticsLog.i("plex", "Plex playback ended", mapOf("item" to np.title, "positionMs" to np.positionMs, "reports" to np.reports, "failedReports" to np.failures))
+        plex.onPlaybackEnded(np, job)
+    }
+
+    /** Remembers where the Player is, so a restart (the surface coming back) continues from there. */
+    private fun notePlayerPosition() {
+        val s = _session.value ?: return
+        val pos = _status.value.positionUs
+        if (player != null && pos >= 0) playerStartUs = (pos - s.info.startTimeUs).coerceAtLeast(0)
+    }
+
     fun closeSession() {
+        endPlexPlayback()
         stopPlayer()
         videoDrain?.stop()
         videoDrain = null
@@ -684,7 +789,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun onVideoSurface(surface: Surface?) {
         pendingSurface = surface
         if (surface == null) {
+            // The app went to the background: continue from here when the surface returns.
+            notePlayerPosition()
             stopPlayer()
+            plexNowPlaying?.let { np ->
+                if (np.lastState != null && np.lastState != "stopped") {
+                    np.lastState = "stopped"
+                    plex.reportTimeline(np, "stopped", np.positionMs)
+                }
+            }
             return
         }
         tryStartPlayer()

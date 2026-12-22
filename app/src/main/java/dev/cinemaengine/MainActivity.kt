@@ -32,6 +32,12 @@ import dev.cinemaengine.ui.screens.LogScreen
 import dev.cinemaengine.ui.screens.ResultsScreen
 import dev.cinemaengine.ui.screens.TracksScreen
 import dev.cinemaengine.ui.screens.UrlScreen
+import dev.cinemaengine.ui.screens.PlexAddServerScreen
+import dev.cinemaengine.ui.screens.PlexBrowseScreen
+import dev.cinemaengine.ui.screens.PlexDetailScreen
+import dev.cinemaengine.ui.screens.PlexHomeScreen
+import dev.cinemaengine.ui.screens.PlexSearchScreen
+import dev.cinemaengine.ui.screens.PlexSignInScreen
 
 class MainActivity : ComponentActivity() {
     private val vm: AppViewModel by viewModels()
@@ -111,6 +117,12 @@ class MainActivity : ComponentActivity() {
                     Screen.Capabilities -> CapabilitiesScreen(vm)
                     Screen.Results -> ResultsScreen(vm)
                     Screen.Log -> LogScreen(vm)
+                    Screen.PlexSignIn -> PlexSignInScreen(vm)
+                    Screen.PlexAddServer -> PlexAddServerScreen(vm)
+                    Screen.PlexHome -> PlexHomeScreen(vm)
+                    Screen.PlexSearch -> PlexSearchScreen(vm)
+                    is Screen.PlexBrowse -> PlexBrowseScreen(vm, screen as Screen.PlexBrowse)
+                    is Screen.PlexDetail -> PlexDetailScreen(vm, screen as Screen.PlexDetail)
                 }
             }
         }

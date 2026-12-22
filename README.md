@@ -77,7 +77,9 @@ To update, rebuild and run the same `adb install -r` command. Settings and saved
 
 ### Prepare the Plex server
 
-In Plex Media Server: **Settings > DLNA > Enable the DLNA server**. Plex's DLNA server listens on port 32469. The Fire Stick and the server must be on the same network. SSDP discovery uses multicast, which some routers or mesh systems filter (IGMP snooping). If discovery finds nothing, add the server by IP address in the app.
+Nothing to change for the native Plex client: on the Home screen choose **Sign in to Plex**, enter the code shown at **plex.tv/link** on a phone or computer, then pick your server. The token is kept in Android Keystore-encrypted storage and sent only as a header to plex.tv and your servers; revoke it any time in your Plex account under Authorized Devices. Only original part files are streamed, never a transcode.
+
+For the DLNA fallback, in Plex Media Server: **Settings > DLNA > Enable the DLNA server**. Plex's DLNA server listens on port 32469. The Fire Stick and the server must be on the same network. SSDP discovery uses multicast, which some routers or mesh systems filter (IGMP snooping). If discovery finds nothing, add the server by IP address in the app.
 
 ### Direct URL (diagnostic)
 
@@ -128,6 +130,8 @@ See [docs/HARDWARE_TEST_PROCEDURE.md](docs/HARDWARE_TEST_PROCEDURE.md) for the h
 
 ### Developing without the hardware
 
+`tools/mock_plex_server.py` imitates a Plex Media Server (libraries, a show, collections, search, versions, timeline, stream choice, GDM discovery) from a folder of MKVs, with two traps: a part that is a transcode URL (must be refused, never requested) and a part whose size differs (must be flagged SUSPECT). Any request containing `transcode` is logged as an ERROR. Run `tools/mock_plex_server.py <dir> --bind 0.0.0.0 --gdm` and it appears on the Fire TV's Home screen as **Mock PMS**; add `--token T` to test the 401 handling.
+
 `tools/mock_dlna_server.py` is a small DLNA server that serves files from a folder. It includes deliberately awkward items (transcoded-only, unflagged, mislabelled, converted-at-HTTP-level) and 100 fillers for pagination. On an Android emulator, add it by address as `10.0.2.2`. See the script header.
 
 ## Documentation
@@ -145,5 +149,5 @@ See [docs/HARDWARE_TEST_PROCEDURE.md](docs/HARDWARE_TEST_PROCEDURE.md) for the h
 | 1 | Audio passthrough validation app | **Done**: validated on the Fire TV + Denon (docs/KNOWN_LIMITATIONS.md) |
 | 2 | FFmpeg demux + MediaCodec video (H.264, HEVC, HDR10, Dolby Vision 5/7/8.1), frame-rate matching | **Done**: Dolby Vision P8 and converted P7 FEL confirmed on the LG |
 | 3 | A/V sync, accurate seeking, pause, chapters, audio track switching, buffer recovery, audio delay, failure timeouts | **Built and verified on the Fire TV with test films**; lip-sync on the LG/Denon and a full-length film to be checked |
-| 4 | Native Plex API (sign-in, metadata, watch state; direct file only, no transcoding) | Not started. Phase 1 already browses Plex through its DLNA server |
+| 4 | Native Plex API: PIN sign-in, GDM/account/manual servers, libraries, collections, search, continue watching, recently added, versions, audio/subtitle choice, resume and watched sync; original part files only | **Built**; tested on the Fire TV against `tools/mock_plex_server.py`. Sign-in and a real film on your server to be confirmed. Subtitles are chosen but not drawn yet |
 | 5 | Home-cinema interface | Not started |

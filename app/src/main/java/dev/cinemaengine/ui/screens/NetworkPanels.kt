@@ -25,7 +25,7 @@ fun DeliveryPanel(vm: AppViewModel) {
     KeyValue(
         "Original file", st?.label ?: "-",
         when (st) {
-            DeliveryCheck.Status.ORIGINAL_DECLARED -> Palette.Good
+            DeliveryCheck.Status.ORIGINAL_DECLARED, DeliveryCheck.Status.ORIGINAL_MATCHED -> Palette.Good
             DeliveryCheck.Status.UNVERIFIED -> Palette.Warn
             DeliveryCheck.Status.SUSPECT, DeliveryCheck.Status.TRANSCODED -> Palette.Bad
             null -> Palette.Text

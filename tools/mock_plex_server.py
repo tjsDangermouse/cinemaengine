@@ -1,0 +1,429 @@
+#!/usr/bin/env python3
+"""Minimal Plex Media Server stand-in for testing CinemaEngine's Phase 4 Plex client.
+
+Serves the PMS endpoints CinemaEngine uses, from the MKV files in a folder (tools/make_test_media.sh
+makes suitable ones), plus a GDM responder so the app can discover it on the LAN:
+
+  /identity, /                     server identity (/ needs the token when --token is given)
+  /library/sections                Films, TV and a Music library (must be hidden by the app)
+  /library/sections/1/all          the films plus FILLER items (paging: X-Plex-Container-Start/Size)
+  /library/sections/1/collections  one collection -> /library/collections/500/children
+  /library/sections/2/all          one show -> season -> two episodes
+  /library/metadata/<id>           full metadata, streams from ffprobe; multi-audio.mkv gets two versions
+  /hubs/continueWatching/items, /library/recentlyAdded, /hubs/search
+  /:/timeline, /:/scrobble, /:/unscrobble, PUT /library/parts/<id>   recorded and logged
+  /library/parts/<id>/<stamp>/file.<ext>   the file itself, with HTTP range support
+  /library/metadata/<id>/thumb|art/<n>     generated PNG artwork
+
+Awkward cases, which the app must handle:
+  * "Trap: transcode-only"  its part key is a /video/:/transcode/ URL: must be refused, never requested
+  * "Trap: size mismatch"   the advertised size differs from the file: delivery check must say SUSPECT
+
+Any request whose path contains "transcode" is logged as an ERROR: CinemaEngine must never ask for
+one. With --token, a request without the X-Plex-Token header gets 401, and a token found in a URL
+query string is logged as an ERROR (the app must send it as a header).
+
+Usage: tools/mock_plex_server.py <media-dir> [--port 32400] [--bind 127.0.0.1] [--token T] [--gdm]
+Local testing only; binds to localhost by default. Use --bind 0.0.0.0 --gdm to test from a Fire TV.
+"""
+import argparse
+import json
+import os
+import re
+import socket
+import struct
+import subprocess
+import sys
+import threading
+import time
+import zlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
+
+MACHINE_ID = "mock-pms-0001"
+NAME = "Mock PMS"
+VERSION = "1.41.0.0000-mock"
+FILLER = 80
+STAMP = 1700000000
+
+state_lock = threading.Lock()
+progress = {}      # ratingKey -> viewOffset ms
+viewcount = {}     # ratingKey -> count
+selected = {}      # part id -> {"audio": stream id, "subtitle": stream id}
+
+
+def log(level, msg):
+    print(f"{time.strftime('%H:%M:%S')} {level:5} {msg}", flush=True)
+
+
+def png(w, h, rgb):
+    raw = b"".join(b"\x00" + bytes(rgb) * w for _ in range(h))
+    def chunk(t, d):
+        return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xFFFFFFFF)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) + \
+        chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b"")
+
+
+def probe(path):
+    try:
+        out = subprocess.run(["ffprobe", "-v", "error", "-show_streams", "-show_format", "-of", "json", path],
+                             capture_output=True, text=True, timeout=20).stdout
+        return json.loads(out)
+    except Exception as e:  # noqa: BLE001
+        log("WARN", f"ffprobe failed for {path}: {e}")
+        return {"streams": [], "format": {}}
+
+
+class Library:
+    def __init__(self, media):
+        self.media = media
+        files = sorted(f for f in os.listdir(media) if f.endswith(".mkv"))
+        self.items = {}   # ratingKey -> metadata dict (full)
+        self.parts = {}   # part id -> (path, advertised size)
+        self.films, self.episodes = [], []
+        next_part = 9000
+        for i, f in enumerate(files):
+            rk = str(1000 + i)
+            title = f.rsplit(".", 1)[0]
+            versions = [f] + (["ac3_5.1.mkv"] if f == "multi-audio.mkv" and "ac3_5.1.mkv" in files else [])
+            media_list = []
+            for v in versions:
+                next_part += 1
+                media_list.append(self.media_entry(rk, next_part, v))
+            self.items[rk] = self.meta(rk, "movie", title, media_list, year=2000 + i)
+            self.films.append(rk)
+        if files:
+            first = files[0]
+            # Traps.
+            next_part += 1
+            m = self.media_entry("1900", next_part, first)
+            m["Part"][0]["key"] = f"/video/:/transcode/universal/start.m3u8?path=/library/metadata/1900"
+            self.items["1900"] = self.meta("1900", "movie", "Trap: transcode-only", [m], year=1999)
+            next_part += 1
+            m = self.media_entry("1901", next_part, first, size_delta=12345)
+            self.items["1901"] = self.meta("1901", "movie", "Trap: size mismatch", [m], year=1999)
+            self.films += ["1900", "1901"]
+            # A show with one season and two episodes.
+            self.items["300"] = self.meta("300", "show", "Mock Show", [], key="/library/metadata/300/children", childCount=1, leafCount=2)
+            self.items["301"] = self.meta("301", "season", "Season 1", [], key="/library/metadata/301/children",
+                                          parentTitle="Mock Show", index=1, leafCount=2, parentRatingKey="300")
+            for n, f2 in enumerate(files[:2], start=1):
+                next_part += 1
+                rk = str(3010 + n)
+                self.items[rk] = self.meta(rk, "episode", f"Episode {n}: {f2}", [self.media_entry(rk, next_part, f2)],
+                                           grandparentTitle="Mock Show", parentTitle="Season 1", index=n, parentIndex=1,
+                                           grandparentThumb="/library/metadata/300/thumb/1")
+                self.episodes.append(rk)
+        for i in range(FILLER):
+            rk = str(5000 + i)
+            self.items[rk] = self.meta(rk, "movie", f"Filler {i:03d}", [], year=1990)
+            self.films.append(rk)
+        log("INFO", f"Library: {len(files)} file(s), {len(self.films)} films (incl. traps and filler), {len(self.episodes)} episodes")
+
+    def media_entry(self, rk, part_id, fname, size_delta=0):
+        path = os.path.join(self.media, fname)
+        size = os.path.getsize(path)
+        info = probe(path)
+        fmt = info.get("format", {})
+        dur = int(float(fmt.get("duration", 0)) * 1000)
+        streams, vcodec, acodec, ach, w, h = [], "", "", None, None, None
+        sid = part_id * 10
+        for s in info.get("streams", []):
+            t = s.get("codec_type")
+            tags = s.get("tags", {})
+            sid += 1
+            base = {"id": sid, "index": s.get("index"), "codec": "dca" if s.get("codec_name") == "dts" else s.get("codec_name"),
+                    "language": tags.get("language", ""), "languageCode": tags.get("language", ""), "title": tags.get("title", "")}
+            if t == "video" and s.get("disposition", {}).get("attached_pic") != 1 and s.get("codec_name") not in ("png", "mjpeg"):
+                num, den = (s.get("r_frame_rate", "0/1").split("/") + ["1"])[:2]
+                base.update(streamType=1, width=s.get("width"), height=s.get("height"), profile=(s.get("profile") or "").lower(),
+                            frameRate=round(int(num) / max(int(den), 1), 3), bitDepth=8)
+                vcodec, w, h = s.get("codec_name"), s.get("width"), s.get("height")
+            elif t == "audio":
+                ch = s.get("channels")
+                lay = s.get("channel_layout", "")
+                base.update(streamType=2, channels=ch, audioChannelLayout=lay, samplingRate=int(s.get("sample_rate", 0)),
+                            displayTitle=f"{tags.get('language', 'Unknown')} ({base['codec'].upper()} {lay})",
+                            default=s.get("disposition", {}).get("default") == 1)
+                if not acodec:
+                    acodec, ach = base["codec"], ch
+            elif t == "subtitle":
+                base.update(streamType=3, displayTitle=f"{tags.get('language', 'Unknown')} ({s.get('codec_name')})")
+            else:
+                continue
+            streams.append(base)
+        audio = [s for s in streams if s["streamType"] == 2]
+        if audio:
+            (next((s for s in audio if s.get("default")), audio[0]))["selected"] = True
+        ext = fname.rsplit(".", 1)[-1]
+        self.parts[part_id] = (path, size + size_delta)
+        return {"id": part_id, "duration": dur, "bitrate": int(int(fmt.get("bit_rate", 0)) / 1000), "width": w, "height": h,
+                "videoResolution": str(h) if h else "", "videoCodec": vcodec, "audioCodec": acodec, "audioChannels": ach,
+                "container": ext, "Part": [{"id": part_id, "key": f"/library/parts/{part_id}/{STAMP}/file.{ext}",
+                                            "file": f"/mock/{fname}", "size": size + size_delta, "container": ext,
+                                            "duration": dur, "Stream": streams}]}
+
+    def meta(self, rk, typ, title, media, key=None, **extra):
+        d = {"ratingKey": rk, "key": key or f"/library/metadata/{rk}", "type": typ, "title": title,
+             "summary": f"Synthetic test item {rk} served by tools/mock_plex_server.py.",
+             "thumb": f"/library/metadata/{rk}/thumb/1", "art": f"/library/metadata/{rk}/art/1", "Media": media}
+        if media:
+            d["duration"] = media[0]["duration"]
+        d.update(extra)
+        return d
+
+    def view(self, rk, full):
+        d = dict(self.items[rk])
+        with state_lock:
+            if rk in progress:
+                d["viewOffset"] = progress[rk]
+            if viewcount.get(rk):
+                d["viewCount"] = viewcount[rk]
+            sel = {pid: dict(v) for pid, v in selected.items()}
+        if not full:
+            d["Media"] = [{k: v for k, v in m.items() if k != "Part"} | {"Part": [{k: v for k, v in p.items() if k != "Stream"} for p in m["Part"]]}
+                          for m in d.get("Media", [])]
+        else:
+            d["Media"] = json.loads(json.dumps(d.get("Media", [])))
+            for m in d["Media"]:
+                for p in m["Part"]:
+                    s = sel.get(p["id"], {})
+                    for st in p["Stream"]:
+                        if st["streamType"] == 2 and "audio" in s:
+                            st["selected"] = st["id"] == s["audio"]
+                        if st["streamType"] == 3 and "subtitle" in s:
+                            st["selected"] = st["id"] == s["subtitle"]
+        return d
+
+
+def make_handler(lib, token):
+    class H(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, fmt, *args):
+            pass
+
+        def send_json(self, obj, code=200):
+            body = json.dumps(obj).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(body)
+
+        def container(self, items, total=None, start=0, **extra):
+            mc = {"size": len(items), "offset": start, "Metadata": items}
+            if total is not None:
+                mc["totalSize"] = total
+            mc.update(extra)
+            return {"MediaContainer": mc}
+
+        def paged(self, rks, q, full=False):
+            start = int(q.get("X-Plex-Container-Start", [self.headers.get("X-Plex-Container-Start", "0")])[0])
+            size = int(q.get("X-Plex-Container-Size", [self.headers.get("X-Plex-Container-Size", "50")])[0])
+            chunk = rks[start:start + size]
+            return self.container([lib.view(rk, full) for rk in chunk], total=len(rks), start=start)
+
+        def authorised(self, path, q):
+            if any(k.lower() == "x-plex-token" for k in q):
+                log("ERROR", f"Token sent in the URL query of {path}: it must be a header")
+            if not token or path == "/identity":
+                return True
+            if self.headers.get("X-Plex-Token") != token:
+                log("WARN", f"401 {self.command} {path} (no or wrong X-Plex-Token header)")
+                self.send_json({"error": "unauthorized"}, 401)
+                return False
+            return True
+
+        def do_HEAD(self):
+            self.do_GET()
+
+        def do_PUT(self):
+            u = urlparse(self.path)
+            q = parse_qs(u.query)
+            n = int(self.headers.get("Content-Length", 0) or 0)
+            if n:
+                self.rfile.read(n)
+            if not self.authorised(u.path, q):
+                return
+            m = re.match(r"^/library/parts/(\d+)$", u.path)
+            if m:
+                pid = int(m.group(1))
+                with state_lock:
+                    s = selected.setdefault(pid, {})
+                    if "audioStreamID" in q:
+                        s["audio"] = int(q["audioStreamID"][0])
+                    if "subtitleStreamID" in q:
+                        s["subtitle"] = int(q["subtitleStreamID"][0])
+                log("INFO", f"STREAMS part {pid}: {selected[pid]}")
+                return self.send_json({})
+            self.send_json({"error": "not found"}, 404)
+
+        def do_POST(self):
+            self.do_PUT()
+
+        def do_GET(self):
+            u = urlparse(self.path)
+            path, q = u.path, parse_qs(u.query)
+            if "transcode" in self.path.lower():
+                log("ERROR", f"TRANSCODE REQUEST {self.command} {path}: CinemaEngine must never ask for this")
+                return self.send_json({"error": "transcode requested"}, 400)
+            if not self.authorised(path, q):
+                return
+            if path == "/identity":
+                return self.send_json({"MediaContainer": {"size": 0, "claimed": True, "machineIdentifier": MACHINE_ID, "version": VERSION}})
+            if path == "/":
+                return self.send_json({"MediaContainer": {"machineIdentifier": MACHINE_ID, "version": VERSION, "friendlyName": NAME}})
+            if path == "/library/sections":
+                return self.send_json({"MediaContainer": {"size": 3, "Directory": [
+                    {"key": "1", "type": "movie", "title": "Films"}, {"key": "2", "type": "show", "title": "TV Shows"},
+                    {"key": "3", "type": "artist", "title": "Music"}]}})
+            if path == "/library/sections/1/all":
+                return self.send_json(self.paged(lib.films, q))
+            if path == "/library/sections/2/all":
+                return self.send_json(self.paged(["300"], q))
+            if path == "/library/sections/1/collections":
+                c = lib.meta("500", "collection", "Test collection", [], key="/library/collections/500/children", childCount=2)
+                return self.send_json(self.container([c], total=1))
+            if path == "/library/collections/500/children":
+                return self.send_json(self.paged(lib.films[:2], q))
+            if path == "/library/metadata/300/children":
+                return self.send_json(self.paged(["301"], q))
+            if path == "/library/metadata/301/children":
+                return self.send_json(self.paged(lib.episodes, q))
+            m = re.match(r"^/library/metadata/(\d+)$", path)
+            if m and m.group(1) in lib.items:
+                return self.send_json(self.container([lib.view(m.group(1), True)]))
+            m = re.match(r"^/library/metadata/(\d+)/(thumb|art)/\d+$", path)
+            if m:
+                h = int(m.group(1)) * 2654435761 & 0xFFFFFF
+                rgb = ((h >> 16) & 0x7F, (h >> 8) & 0x7F, h & 0x7F)
+                body = png(200, 300, rgb) if m.group(2) == "thumb" else png(320, 180, rgb)
+                self.send_response(200)
+                self.send_header("Content-Type", "image/png")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                return self.wfile.write(body)
+            if path in ("/hubs/continueWatching/items", "/library/onDeck"):
+                with state_lock:
+                    rks = [rk for rk, off in progress.items() if off > 0 and rk in lib.items]
+                return self.send_json(self.container([lib.view(rk, False) for rk in rks], total=len(rks)))
+            if path == "/library/recentlyAdded":
+                return self.send_json(self.paged(list(reversed(lib.films[:len(lib.films) - FILLER])) + lib.episodes, q))
+            if path == "/hubs/search":
+                term = q.get("query", [""])[0].lower()
+                hits = [rk for rk in lib.films + ["300"] + lib.episodes if term in lib.items[rk]["title"].lower()]
+                hub = lambda t, typ: {"title": t, "type": typ, "size": 0, "Metadata": [lib.view(rk, False) for rk in hits if lib.items[rk]["type"] == typ]}
+                return self.send_json({"MediaContainer": {"Hub": [hub("Movies", "movie"), hub("Shows", "show"), hub("Episodes", "episode")]}})
+            if path == "/:/timeline":
+                rk, st, t = q.get("ratingKey", ["?"])[0], q.get("state", ["?"])[0], int(q.get("time", ["0"])[0])
+                with state_lock:
+                    progress[rk] = t
+                    dur = lib.items.get(rk, {}).get("duration") or 0
+                    if st == "stopped" and dur and t > 0.9 * dur:
+                        viewcount[rk] = viewcount.get(rk, 0) + 1
+                        progress.pop(rk, None)
+                log("INFO", f"TIMELINE {rk} {st} {t / 1000:.1f}s")
+                return self.send_json({})
+            if path in ("/:/scrobble", "/:/unscrobble"):
+                rk = q.get("key", ["?"])[0]
+                with state_lock:
+                    viewcount[rk] = 1 if path == "/:/scrobble" else 0
+                    progress.pop(rk, None)
+                log("INFO", f"{path[3:].upper()} {rk}")
+                return self.send_json({})
+            m = re.match(r"^/library/parts/(\d+)/\d+/file\.\w+$", path)
+            if m and int(m.group(1)) in lib.parts:
+                return self.serve_file(*lib.parts[int(m.group(1))])
+            log("WARN", f"404 {self.command} {path}")
+            self.send_json({"error": "not found"}, 404)
+
+        def serve_file(self, fpath, _advertised):
+            size = os.path.getsize(fpath)
+            start, end = 0, size - 1
+            rng = self.headers.get("Range")
+            if rng:
+                m = re.match(r"bytes=(\d+)-(\d*)", rng)
+                if m:
+                    start = int(m.group(1))
+                    if m.group(2):
+                        end = min(int(m.group(2)), size - 1)
+            if start >= size:
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{size}")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            self.send_response(206 if rng else 200)
+            self.send_header("Content-Type", "video/x-matroska")
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Content-Length", str(end - start + 1))
+            if rng:
+                self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+            self.end_headers()
+            if self.command == "HEAD":
+                return
+            log("INFO", f"FILE {os.path.basename(fpath)} bytes {start}-{end}")
+            with open(fpath, "rb") as f:
+                f.seek(start)
+                left = end - start + 1
+                try:
+                    while left > 0:
+                        b = f.read(min(256 * 1024, left))
+                        if not b:
+                            break
+                        self.wfile.write(b)
+                        left -= len(b)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+    return H
+
+
+def gdm_responder(port):
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    if hasattr(socket, "SO_REUSEPORT"):
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+    s.bind(("", 32414))
+    try:
+        mreq = struct.pack("4sl", socket.inet_aton("239.0.0.250"), socket.INADDR_ANY)
+        s.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, mreq)
+    except OSError as e:
+        log("WARN", f"GDM: could not join 239.0.0.250 ({e}); broadcast only")
+    reply = (f"HTTP/1.0 200 OK\r\nContent-Type: plex/media-server\r\nResource-Identifier: {MACHINE_ID}\r\n"
+             f"Name: {NAME}\r\nPort: {port}\r\nVersion: {VERSION}\r\nUpdated-At: {STAMP}\r\n").encode()
+    log("INFO", "GDM responder on UDP 32414")
+    while True:
+        data, addr = s.recvfrom(2048)
+        if data.startswith(b"M-SEARCH"):
+            s.sendto(reply, addr)
+            log("INFO", f"GDM search from {addr[0]}:{addr[1]} answered")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("media")
+    ap.add_argument("--port", type=int, default=32400)
+    ap.add_argument("--bind", default="127.0.0.1")
+    ap.add_argument("--token", default=None, help="require this X-Plex-Token header")
+    ap.add_argument("--gdm", action="store_true", help="answer GDM discovery on UDP 32414")
+    a = ap.parse_args()
+    lib = Library(a.media)
+    if a.gdm:
+        threading.Thread(target=gdm_responder, args=(a.port,), daemon=True).start()
+    class Server(ThreadingHTTPServer):
+        def handle_error(self, request, client_address):
+            # The app drops range connections on every seek: not an error.
+            if not isinstance(sys.exc_info()[1], (ConnectionResetError, BrokenPipeError)):
+                super().handle_error(request, client_address)
+    srv = Server((a.bind, a.port), make_handler(lib, a.token))
+    log("INFO", f"Mock PMS on http://{a.bind}:{a.port} (token {'required' if a.token else 'not required'})")
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    sys.exit(main())

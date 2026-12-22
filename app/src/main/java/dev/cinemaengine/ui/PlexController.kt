@@ -548,18 +548,18 @@ class PlexController(private val app: Application, private val scope: CoroutineS
      * Home's Watch button: plays the item from its resume point, loading its full metadata first
      * if needed (gives up after the usual request limit). Shows and collections open instead.
      */
-    fun playFromHome(item: PlexItem) {
+    fun playFromHome(item: PlexItem, fromStart: Boolean = false) {
         if (!item.isPlayable) { openItem(item); return }
         val server = _server.value ?: return
         val rk = item.ratingKey
-        if (_details.value[rk]?.full == true) { play(rk, fromStart = false); return }
+        if (_details.value[rk]?.full == true) { play(rk, fromStart = fromStart); return }
         if (_details.value[rk] == null) _details.update { it + (rk to DetailState(rk, item = item)) }
         updateDetail(rk) { it.copy(loading = true, loadingSinceMs = now(), error = null, notice = "Loading the file details…") }
         scope.launch(Dispatchers.IO) {
             try {
                 val full = server.metadata(rk)
                 updateDetail(rk) { it.copy(item = full, loading = false, full = true, notice = null) }
-                onMain { play(rk, fromStart = false) }
+                onMain { play(rk, fromStart = fromStart) }
             } catch (e: Exception) {
                 DiagnosticsLog.e("plex", "Metadata failed: ${message(e)}", mapOf("ratingKey" to rk))
                 updateDetail(rk) { it.copy(loading = false, error = message(e), notice = "Could not load the file details: ${message(e)}") }

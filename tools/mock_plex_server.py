@@ -13,7 +13,11 @@ makes suitable ones), plus a GDM responder so the app can discover it on the LAN
   /hubs/continueWatching/items, /library/recentlyAdded, /hubs/search
   /:/timeline, /:/scrobble, /:/unscrobble, PUT /library/parts/<id>   recorded and logged
   /library/parts/<id>/<stamp>/file.<ext>   the file itself, with HTTP range support
-  /library/metadata/<id>/thumb|art/<n>     generated PNG artwork
+  /library/metadata/<id>/thumb|art/<n>     <name>-poster / <name>-fanart image beside the file, else generated PNG
+
+Real films: a <name>.json beside <name>.mkv (title, year, summary, tagline, genres, directors,
+contentRating, studio) makes the film "real": listed first and alone in Recently added.
+tools/fetch_sample_media.sh builds such a folder from the Blender Foundation's open movies.
 
 Awkward cases, which the app must handle:
   * "Trap: transcode-only"  its part key is a /video/:/transcode/ URL: must be refused, never requested
@@ -64,6 +68,16 @@ def png(w, h, rgb):
         chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b"")
 
 
+def plex_resolution(w, h):
+    """Plex's label goes by width, so a 1280x544 scope film is "720", not "544"."""
+    if not w or not h:
+        return ""
+    for min_w, min_h, label in ((3200, 1500, "4k"), (1700, 800, "1080"), (1200, 500, "720"), (700, 380, "480")):
+        if w >= min_w or h >= min_h:
+            return label
+    return "sd"
+
+
 def probe(path):
     try:
         out = subprocess.run(["ffprobe", "-v", "error", "-show_streams", "-show_format", "-of", "json", path],
@@ -75,9 +89,13 @@ def probe(path):
 
 
 class Library:
-    def __init__(self, media):
+    def __init__(self, media, demo=False):
         self.media = media
         files = sorted(f for f in os.listdir(media) if f.endswith(".mkv"))
+        # Films with a <name>.json sidecar (tools/fetch_sample_media.sh) are "real": they come first.
+        files.sort(key=lambda f: not os.path.exists(os.path.join(media, f.rsplit(".", 1)[0] + ".json")))
+        self.art = {}     # ratingKey -> {"thumb": path, "art": path} for real artwork files
+        self.real = []    # ratingKeys of films with sidecar metadata
         self.items = {}   # ratingKey -> metadata dict (full)
         self.parts = {}   # part id -> (path, advertised size)
         self.films, self.episodes = [], []
@@ -90,9 +108,16 @@ class Library:
             for v in versions:
                 next_part += 1
                 media_list.append(self.media_entry(rk, next_part, v))
-            self.items[rk] = self.meta(rk, "movie", title, media_list, year=2000 + i)
+            side = self.sidecar(f)
+            if side:
+                title = side.pop("title", title)
+                self.real.append(rk)
+                stem = f.rsplit(".", 1)[0]
+                self.art[rk] = {k: p for k, p in (("thumb", self.find_image(stem, "poster")), ("art", self.find_image(stem, "fanart"))) if p}
+            extra = {"year": 2000 + i} | (side or {})
+            self.items[rk] = self.meta(rk, "movie", title, media_list, **extra)
             self.films.append(rk)
-        if files:
+        if files and not demo:
             first = files[0]
             # Traps.
             next_part += 1
@@ -114,11 +139,32 @@ class Library:
                                            grandparentTitle="Mock Show", parentTitle="Season 1", index=n, parentIndex=1,
                                            grandparentThumb="/library/metadata/300/thumb/1")
                 self.episodes.append(rk)
-        for i in range(FILLER):
+        for i in range(0 if demo else FILLER):
             rk = str(5000 + i)
             self.items[rk] = self.meta(rk, "movie", f"Filler {i:03d}", [], year=1990)
             self.films.append(rk)
         log("INFO", f"Library: {len(files)} file(s), {len(self.films)} films (incl. traps and filler), {len(self.episodes)} episodes")
+
+    def sidecar(self, fname):
+        """Real metadata from <name>.json: title, year, summary, tagline, genres, directors, contentRating, studio."""
+        path = os.path.join(self.media, fname.rsplit(".", 1)[0] + ".json")
+        if not os.path.exists(path):
+            return None
+        with open(path, encoding="utf-8") as fh:
+            d = json.load(fh)
+        out = {k: d[k] for k in ("title", "year", "summary", "tagline", "contentRating", "studio", "originallyAvailableAt") if k in d}
+        if "genres" in d:
+            out["Genre"] = [{"tag": g} for g in d["genres"]]
+        if "directors" in d:
+            out["Director"] = [{"tag": g} for g in d["directors"]]
+        return out
+
+    def find_image(self, stem, kind):
+        for ext in ("jpg", "jpeg", "png"):
+            p = os.path.join(self.media, f"{stem}-{kind}.{ext}")
+            if os.path.exists(p):
+                return p
+        return None
 
     def media_entry(self, rk, part_id, fname, size_delta=0):
         path = os.path.join(self.media, fname)
@@ -158,7 +204,7 @@ class Library:
         ext = fname.rsplit(".", 1)[-1]
         self.parts[part_id] = (path, size + size_delta)
         return {"id": part_id, "duration": dur, "bitrate": int(int(fmt.get("bit_rate", 0)) / 1000), "width": w, "height": h,
-                "videoResolution": str(h) if h else "", "videoCodec": vcodec, "audioCodec": acodec, "audioChannels": ach,
+                "videoResolution": plex_resolution(w, h), "videoCodec": vcodec, "audioCodec": acodec, "audioChannels": ach,
                 "container": ext, "Part": [{"id": part_id, "key": f"/library/parts/{part_id}/{STAMP}/file.{ext}",
                                             "file": f"/mock/{fname}", "size": size + size_delta, "container": ext,
                                             "duration": dur, "Stream": streams}]}
@@ -282,7 +328,7 @@ def make_handler(lib, token):
             if path == "/library/sections/1/all":
                 return self.send_json(self.paged(lib.films, q))
             if path == "/library/sections/2/all":
-                return self.send_json(self.paged(["300"], q))
+                return self.send_json(self.paged([rk for rk in ["300"] if rk in lib.items], q))
             if path == "/library/sections/1/collections":
                 c = lib.meta("500", "collection", "Test collection", [], key="/library/collections/500/children", childCount=2)
                 return self.send_json(self.container([c], total=1))
@@ -296,6 +342,15 @@ def make_handler(lib, token):
             if m and m.group(1) in lib.items:
                 return self.send_json(self.container([lib.view(m.group(1), True)]))
             m = re.match(r"^/library/metadata/(\d+)/(thumb|art)/\d+$", path)
+            if m and lib.art.get(m.group(1), {}).get(m.group(2)):
+                img = lib.art[m.group(1)][m.group(2)]
+                with open(img, "rb") as fh:
+                    body = fh.read()
+                self.send_response(200)
+                self.send_header("Content-Type", "image/png" if img.endswith(".png") else "image/jpeg")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                return self.wfile.write(body)
             if m:
                 h = int(m.group(1)) * 2654435761 & 0xFFFFFF
                 rgb = ((h >> 16) & 0x7F, (h >> 8) & 0x7F, h & 0x7F)
@@ -310,10 +365,12 @@ def make_handler(lib, token):
                     rks = [rk for rk, off in progress.items() if off > 0 and rk in lib.items]
                 return self.send_json(self.container([lib.view(rk, False) for rk in rks], total=len(rks)))
             if path == "/library/recentlyAdded":
-                return self.send_json(self.paged(list(reversed(lib.films[:len(lib.films) - FILLER])) + lib.episodes, q))
+                # With real films present, only they are "recently added" (the synthetic ones stay in the library).
+                recent = lib.real or [rk for rk in reversed(lib.films) if not rk.startswith("5")]
+                return self.send_json(self.paged(recent + lib.episodes, q))
             if path == "/hubs/search":
                 term = q.get("query", [""])[0].lower()
-                hits = [rk for rk in lib.films + ["300"] + lib.episodes if term in lib.items[rk]["title"].lower()]
+                hits = [rk for rk in lib.films + [r for r in ["300"] if r in lib.items] + lib.episodes if term in lib.items[rk]["title"].lower()]
                 hub = lambda t, typ: {"title": t, "type": typ, "size": 0, "Metadata": [lib.view(rk, False) for rk in hits if lib.items[rk]["type"] == typ]}
                 return self.send_json({"MediaContainer": {"Hub": [hub("Movies", "movie"), hub("Shows", "show"), hub("Episodes", "episode")]}})
             if path == "/:/timeline":
@@ -408,8 +465,9 @@ def main():
     ap.add_argument("--bind", default="127.0.0.1")
     ap.add_argument("--token", default=None, help="require this X-Plex-Token header")
     ap.add_argument("--gdm", action="store_true", help="answer GDM discovery on UDP 32414")
+    ap.add_argument("--demo", action="store_true", help="only the films in the folder: no traps, filler or mock show (for judging the UI)")
     a = ap.parse_args()
-    lib = Library(a.media)
+    lib = Library(a.media, demo=a.demo)
     if a.gdm:
         threading.Thread(target=gdm_responder, args=(a.port,), daemon=True).start()
     class Server(ThreadingHTTPServer):

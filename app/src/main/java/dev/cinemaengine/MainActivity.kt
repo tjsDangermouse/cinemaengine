@@ -34,7 +34,6 @@ import dev.cinemaengine.ui.screens.TracksScreen
 import dev.cinemaengine.ui.screens.UrlScreen
 import dev.cinemaengine.ui.screens.PlexAddServerScreen
 import dev.cinemaengine.ui.screens.PlexBrowseScreen
-import dev.cinemaengine.ui.screens.PlexDetailScreen
 import dev.cinemaengine.ui.screens.SettingsScreen
 import dev.cinemaengine.ui.screens.PlexSearchScreen
 import dev.cinemaengine.ui.screens.PlexSignInScreen
@@ -96,7 +95,9 @@ class MainActivity : ComponentActivity() {
             window.attributes = window.attributes.apply { preferredDisplayModeId = modeId }
         }
 
-        BackHandler(enabled = screen != Screen.Home) { vm.back() }
+        // Home can sit on the back stack (a film chosen from a library opens Home with it), so
+        // Back on Home goes back too; only at the root does it leave the app.
+        BackHandler { if (!vm.back()) finish() }
 
         if (screen == Screen.Player) {
             PlayerScreen(vm)  // full screen, no header
@@ -135,7 +136,8 @@ class MainActivity : ComponentActivity() {
             Screen.PlexAddServer -> PlexAddServerScreen(vm)
             Screen.PlexSearch -> PlexSearchScreen(vm)
             is Screen.PlexBrowse -> PlexBrowseScreen(vm, screen)
-            is Screen.PlexDetail -> PlexDetailScreen(vm, screen)
+            // A film or episode: Home, featuring it.
+            is Screen.PlexDetail -> HomeScreen(vm, featuredKey = screen.ratingKey)
             else -> Unit
         }
     }

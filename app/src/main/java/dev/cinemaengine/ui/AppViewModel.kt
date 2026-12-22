@@ -87,6 +87,7 @@ sealed interface Screen {
     data object PlexSearch : Screen
     /** A grid of items at [path]; [sectionKey] adds the All / Collections switch of a library. */
     data class PlexBrowse(val path: String, val title: String, val sectionKey: String? = null) : Screen
+    /** A film or episode: shown as Home featuring it (there is no separate film page). */
     data class PlexDetail(val ratingKey: String) : Screen
 }
 
@@ -302,7 +303,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** The tab a top-level screen belongs to; null for the screens below them. */
     fun navTab(s: Screen): NavTab? = when (s) {
-        Screen.Home -> NavTab.HOME
+        Screen.Home, is Screen.PlexDetail -> NavTab.HOME
         Screen.Settings -> NavTab.SETTINGS
         is Screen.PlexBrowse -> when {
             s.sectionKey == null -> null

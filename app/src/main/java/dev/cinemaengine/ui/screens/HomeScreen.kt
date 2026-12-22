@@ -48,16 +48,21 @@ import dev.cinemaengine.ui.StillCard
 import dev.cinemaengine.ui.TopNav
 import dev.cinemaengine.ui.shortDuration
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /** Left edge of the content on the top-level screens. */
 val ContentStart = ScreenStart
 
-/** The app's root: the connected server's home, or the way to connect one. */
+/**
+ * The app's root: the connected server's home, or the way to connect one. With [featuredKey]
+ * (a film chosen from a library, collection or search) the hero shows that film: Home doubles
+ * as the film page.
+ */
 @Composable
-fun HomeScreen(vm: AppViewModel) {
+fun HomeScreen(vm: AppViewModel, featuredKey: String? = null) {
     val server by vm.plex.server.collectAsState()
     val srv = server
-    if (srv == null) WelcomeHome(vm) else ServerHome(vm, srv)
+    if (srv == null) WelcomeHome(vm) else ServerHome(vm, srv, featuredKey)
 }
 
 /**
@@ -65,7 +70,7 @@ fun HomeScreen(vm: AppViewModel) {
  * Details, then Continue watching and the Recently added rows. The backdrop follows the focus.
  */
 @Composable
-private fun ServerHome(vm: AppViewModel, server: PlexServer) {
+private fun ServerHome(vm: AppViewModel, server: PlexServer, featuredKey: String?) {
     val home by vm.plex.home.collectAsState()
     val details by vm.plex.details.collectAsState()
     val opening by vm.opening.collectAsState()
@@ -76,8 +81,10 @@ private fun ServerHome(vm: AppViewModel, server: PlexServer) {
         home.recentlyAdded.filter { it.type != "episode" }.takeIf { it.isNotEmpty() }?.let { Triple("Recently added", it, false) },
         home.recentlyAdded.filter { it.type == "episode" }.takeIf { it.isNotEmpty() }?.let { Triple("New episodes", it, false) },
     )
-    var focused by remember(server.machineId) { mutableStateOf<PlexItem?>(null) }
-    val hero = focused ?: rows.firstOrNull()?.second?.firstOrNull()
+    var focused by remember(server.machineId, featuredKey) { mutableStateOf<PlexItem?>(null) }
+    val featured = featuredKey?.let { details[it]?.item }
+    val hero = focused ?: featured ?: rows.firstOrNull()?.second?.firstOrNull()
+    var panelFor by remember(featuredKey) { mutableStateOf<PlexItem?>(null) }
     val heroDetail = hero?.let { details[it.ratingKey] }
     // The badges need the file's streams, which lists don't carry: fetch them once the focus rests.
     LaunchedEffect(hero?.ratingKey) {
@@ -86,11 +93,22 @@ private fun ServerHome(vm: AppViewModel, server: PlexServer) {
         vm.plex.prefetchDetail(h)
     }
     val watch = remember { FocusRequester() }
-    InitialFocus(watch, server.machineId, hero != null, home.error != null)
+    InitialFocus(watch, server.machineId, featuredKey, hero != null, home.error != null, panelFor == null)
+    val list = androidx.compose.foundation.lazy.rememberLazyListState()
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    // Choosing a film card brings it up to the hero, with Watch film focused: Home is the film page.
+    fun feature(item: PlexItem) {
+        if (!item.isPlayable) { vm.plex.openItem(item); return }
+        focused = item
+        scope.launch {
+            list.animateScrollToItem(0)
+            runCatching { watch.requestFocus() }
+        }
+    }
 
     Box(Modifier.fillMaxSize()) {
         HeroBackdrop(server, hero?.backdropPath, Modifier.fillMaxWidth().height(372.dp))
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 40.dp)) {
+        LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(bottom = 40.dp)) {
             item { TopNav(vm, NavTab.HOME) }
             item {
                 Column(Modifier.padding(start = ContentStart, top = 22.dp, end = 48.dp).width(520.dp)) {
@@ -110,7 +128,7 @@ private fun ServerHome(vm: AppViewModel, server: PlexServer) {
                                     { vm.plex.playFromHome(hero) }, Modifier.focusRequester(watch),
                                     icon = CinemaIcons.Play, primary = true, enabled = opening == null,
                                 )
-                                PillButton("Details", { vm.plex.openItem(hero) })
+                                PillButton("Details", { if (hero.isPlayable) panelFor = hero else vm.plex.openItem(hero) })
                             }
                             HeroStatus(opening?.let { o -> "Opening the original file…  %.0f s".format((now - o.startedMs) / 1000.0) },
                                 openFailure?.let { "${it.category.label}: ${it.message}" } ?: heroDetail?.notice?.takeIf { it.startsWith("Not playable") || it.startsWith("Could not") || it.startsWith("Plex lists no") })
@@ -146,7 +164,7 @@ private fun ServerHome(vm: AppViewModel, server: PlexServer) {
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             itemsIndexed(items, key = { i, it -> "$i:${it.ratingKey}" }) { _, item ->
-                                StillCard(server, item, { vm.plex.openItem(item) }, showProgress = progress, onFocused = { focused = item })
+                                StillCard(server, item, { feature(item) }, showProgress = progress, onFocused = { focused = item })
                             }
                         }
                     }
@@ -156,6 +174,7 @@ private fun ServerHome(vm: AppViewModel, server: PlexServer) {
                 Column(Modifier.padding(start = ContentStart, top = 16.dp)) { home.rowProblems.forEach { Text(it, fontSize = 13.sp, color = Palette.Warn) } }
             }
         }
+        panelFor?.let { FilmDetailsPanel(vm, it, onClose = { panelFor = null }) }
     }
 }
 

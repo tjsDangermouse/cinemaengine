@@ -37,3 +37,6 @@ app/.cxx/
 *.aab
 *.jks
 *.keystore
+
+# Downloaded test films and artwork (tools/fetch_sample_media.sh)
+test-media/

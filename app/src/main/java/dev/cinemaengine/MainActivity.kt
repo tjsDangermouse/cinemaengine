@@ -25,7 +25,6 @@ import dev.cinemaengine.ui.AppHeader
 import dev.cinemaengine.ui.AppViewModel
 import dev.cinemaengine.ui.CinemaTheme
 import dev.cinemaengine.ui.QuitDialog
-import dev.cinemaengine.ui.noWindowBringIntoView
 import dev.cinemaengine.ui.Screen
 import dev.cinemaengine.ui.screens.AddServerScreen
 import dev.cinemaengine.ui.screens.SplashScreen
@@ -50,10 +49,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
-            CinemaTheme {
-                // Focus changes must never reach the window manager (froze the app on the Fire TV): see noWindowBringIntoView.
-                Box(Modifier.fillMaxSize().noWindowBringIntoView()) { AppRoot(vm) }
-            }
+            CinemaTheme { AppRoot(vm) }
         }
         if (savedInstanceState == null) handleLaunchIntent(intent)
     }

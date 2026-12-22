@@ -6,6 +6,7 @@ import android.view.Display
 import android.view.Surface
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import dev.cinemaengine.system.BackgroundApps
 import dev.cinemaengine.engine.audio.AudioCapabilityProbe
 import dev.cinemaengine.engine.audio.AudioEncodings
 import dev.cinemaengine.engine.audio.AudioEngine
@@ -890,6 +891,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         resumeAfterBackground = false
         pendingSurface = null
         navigate(Screen.Player)
+        // Frees the memory other apps hold in the background (Settings > Playback); doesn't hold up the start.
+        if (_closeOtherApps.value) viewModelScope.launch(Dispatchers.IO) {
+            runCatching { BackgroundApps.closeOthers(getApplication()) }
+                .onFailure { DiagnosticsLog.w("app", "Could not close other apps: ${it.javaClass.simpleName}: ${it.message}") }
+        }
         // Playback starts once the display runs at the film's rate (the HDMI re-sync would
         // otherwise interrupt the audio) and the Player screen's surface exists.
         viewModelScope.launch(Dispatchers.IO) {
@@ -969,6 +975,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun setMatchResolution(on: Boolean) {
         _matchResolution.value = on
         prefs.edit().putBoolean("matchResolution", on).apply()
+    }
+
+    /** Close other apps' background processes when a film starts, for memory (see [BackgroundApps]). */
+    private val _closeOtherApps = MutableStateFlow(prefs.getBoolean("closeOtherApps", true))
+    val closeOtherApps: StateFlow<Boolean> = _closeOtherApps
+    fun setCloseOtherApps(on: Boolean) {
+        _closeOtherApps.value = on
+        prefs.edit().putBoolean("closeOtherApps", on).apply()
     }
 
     /** Applied by MainActivity to window.attributes.preferredDisplayModeId (0 = system default). */

@@ -283,7 +283,20 @@ class VideoEngine(
             return false
         }
         codec = c
+        declareFrameRate()
         return true
+    }
+
+    /**
+     * Tells the compositor the film's frame rate on the video surface (Surface.setFrameRate, API 30),
+     * as Android's frame-rate guidance asks of video apps and ExoPlayer does: Plex's video layer
+     * shows "23.98fps ExactOrMultiple" on the Fire TV, ours showed nothing (22 Dec).
+     */
+    private fun declareFrameRate() {
+        if (Build.VERSION.SDK_INT < 30 || config.frameRate <= 0) return
+        runCatching { surface.setFrameRate(config.frameRate.toFloat(), Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE) }
+            .onSuccess { DiagnosticsLog.i("video", "Declared the film's frame rate to the compositor", mapOf("fps" to "%.3f".format(config.frameRate))) }
+            .onFailure { DiagnosticsLog.w("video", "Could not declare the frame rate: ${it.javaClass.simpleName}: ${it.message}") }
     }
 
     /**
@@ -328,6 +341,7 @@ class VideoEngine(
 
     fun release() {
         stopThreads()
+        if (Build.VERSION.SDK_INT >= 30) runCatching { if (surface.isValid) surface.setFrameRate(0f, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT) }
         codec?.let { c ->
             runCatching { c.stop() }
             runCatching { c.release() }

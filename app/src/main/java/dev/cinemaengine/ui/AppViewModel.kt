@@ -977,6 +977,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         prefs.edit().putBoolean("matchResolution", on).apply()
     }
 
+    /** Test switch for the Player's window keep-alive redraw (prefs "windowKeepAlive", set over adb; default on). */
+    val windowKeepAlive: Boolean get() = prefs.getBoolean("windowKeepAlive", true)
+
     /** Close other apps' background processes when a film starts, for memory (see [BackgroundApps]). */
     private val _closeOtherApps = MutableStateFlow(prefs.getBoolean("closeOtherApps", true))
     val closeOtherApps: StateFlow<Boolean> = _closeOtherApps

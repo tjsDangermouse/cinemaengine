@@ -283,8 +283,11 @@ fun PlayerScreen(vm: AppViewModel) {
         // compositor for 8-14 s, freezing the picture and the screen (22 Dec, four films, at
         // 23.976 and 60 Hz). An invisible 2 dp corner is redrawn every few seconds; drawing only
         // (the state is read in the draw lambda), no recomposition.
+        // Test switch (prefs "windowKeepAlive", set over adb, not in Settings): off checks whether
+        // the frame-rate declaration in VideoEngine alone prevents the freeze.
+        val keepAliveOn = remember { vm.windowKeepAlive }
         val keepAlive = androidx.compose.runtime.produceState(0) {
-            while (true) {
+            while (keepAliveOn) {
                 delay(WINDOW_KEEP_ALIVE_MS)
                 value++
             }

@@ -51,7 +51,7 @@ val ScreenStart = 32.dp
  * Library and Collections need a connected server and are left out without one.
  */
 @Composable
-fun TopNav(vm: AppViewModel, selected: NavTab, modifier: Modifier = Modifier) {
+fun TopNav(vm: AppViewModel, selected: NavTab?, modifier: Modifier = Modifier, showTabs: Boolean = true) {
     val server by vm.plex.server.collectAsState()
     val home by vm.plex.home.collectAsState()
     val tabs = if (server != null && home.sections.any { it.supported }) NavTab.entries else listOf(NavTab.HOME, NavTab.SETTINGS)
@@ -63,7 +63,8 @@ fun TopNav(vm: AppViewModel, selected: NavTab, modifier: Modifier = Modifier) {
     ) {
         Image(painterResource(dev.cinemaengine.R.drawable.logo), "CinemaEngine", Modifier.width(182.dp))
         Spacer(Modifier.width(44.dp))
-        Row(
+        // Pages below the tabs (a film's page) show the logo and clock only.
+        if (showTabs) Row(
             Modifier.focusProperties { if (current != null) enter = { current } }.focusGroup(),
             horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically,
         ) {

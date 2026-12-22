@@ -333,6 +333,62 @@ fun PillButton(
     }
 }
 
+/**
+ * One choice in a side panel (audio track, subtitles, version, an action): a dark key with a title
+ * and an optional detail line. The current choice is gold with a tick; focus adds the gold outline.
+ */
+@Composable
+fun OptionRow(
+    title: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    subtitle: String? = null,
+    selected: Boolean = false,
+    enabled: Boolean = true,
+) {
+    val shape = RoundedCornerShape(10.dp)
+    var focused by remember { mutableStateOf(false) }
+    val focusBorder = Border(BorderStroke(2.dp, Palette.Accent), shape = shape)
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = modifier.fillMaxWidth().focusProperties { canFocus = enabled }.onFocusChanged { focused = it.hasFocus },
+        shape = ClickableSurfaceDefaults.shape(shape),
+        colors = ClickableSurfaceDefaults.colors(
+            containerColor = Palette.Key, contentColor = if (selected) Palette.Accent else Palette.Text,
+            focusedContainerColor = Palette.KeyFocused, focusedContentColor = Palette.Accent,
+            pressedContainerColor = Palette.KeyFocused, pressedContentColor = Palette.Accent,
+            disabledContainerColor = Palette.Key.copy(alpha = 0.5f), disabledContentColor = Palette.Muted.copy(alpha = 0.6f),
+        ),
+        border = ClickableSurfaceDefaults.border(border = if (focused) focusBorder else Border.None, focusedBorder = focusBorder),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.02f),
+    ) {
+        Row(Modifier.padding(horizontal = 18.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
+            androidx.compose.foundation.layout.Column(Modifier.weight(1f)) {
+                Text(title, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (!subtitle.isNullOrEmpty()) {
+                    Text(subtitle, fontSize = 12.sp, lineHeight = 16.sp, color = Palette.Muted, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            if (selected) Text("✓", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = Palette.Accent, modifier = Modifier.padding(start = 12.dp))
+        }
+    }
+}
+
+/** A technical fact on a film's page: small muted label over a cream value. [warn] marks a limitation. */
+@Composable
+fun TechTile(label: String, value: String, modifier: Modifier = Modifier, warn: Boolean = false) {
+    androidx.compose.foundation.layout.Column(
+        modifier.background(Palette.Key.copy(alpha = 0.72f), RoundedCornerShape(10.dp)).padding(horizontal = 14.dp, vertical = 9.dp),
+    ) {
+        Text(label.uppercase(), fontSize = 10.sp, letterSpacing = 1.2.sp, fontWeight = FontWeight.Medium, color = Palette.Muted, maxLines = 1)
+        Text(
+            value, fontSize = 13.sp, lineHeight = 17.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis,
+            color = if (warn) Palette.Warn else Palette.Text, modifier = Modifier.padding(top = 2.dp),
+        )
+    }
+}
+
 /** Row heading on the home screens. */
 @Composable
 fun RowHeading(text: String, modifier: Modifier = Modifier) {

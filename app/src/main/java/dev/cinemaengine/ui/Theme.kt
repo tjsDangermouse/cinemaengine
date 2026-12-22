@@ -71,6 +71,23 @@ val Poppins = FontFamily(
     androidx.compose.ui.text.font.Font(dev.cinemaengine.R.font.poppins_bold, FontWeight.Bold),
 )
 
+/**
+ * How big the whole UI is drawn: every dp and sp in the app is multiplied by this. 0.75 shrinks
+ * the layout the screens were designed at, which was too big on the LG (0.5 was too small; 2026-12-22).
+ * Change it here rather than resizing screens one by one.
+ */
+const val UI_SCALE = 0.75f
+
+/** Draws [content] at the screen's real density, undoing [UI_SCALE] (used for subtitle text). */
+@Composable
+fun UnscaledUi(content: @Composable () -> Unit) {
+    val d = androidx.compose.ui.platform.LocalDensity.current
+    androidx.compose.runtime.CompositionLocalProvider(
+        androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(d.density / UI_SCALE, d.fontScale),
+        content = content,
+    )
+}
+
 @Composable
 fun CinemaTheme(content: @Composable () -> Unit) {
     MaterialTheme(
@@ -84,8 +101,11 @@ fun CinemaTheme(content: @Composable () -> Unit) {
             error = Palette.Bad,
         ),
     ) {
+        val screen = androidx.compose.ui.platform.LocalDensity.current
         androidx.compose.runtime.CompositionLocalProvider(
             androidx.tv.material3.LocalTextStyle provides androidx.tv.material3.LocalTextStyle.current.copy(fontFamily = Poppins),
+            androidx.compose.ui.platform.LocalDensity provides
+                androidx.compose.ui.unit.Density(screen.density * UI_SCALE, screen.fontScale),
         ) {
             Box(Modifier.fillMaxSize().background(Palette.Background)) { content() }
         }

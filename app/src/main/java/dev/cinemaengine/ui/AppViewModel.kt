@@ -109,6 +109,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val recentSources = RecentSources(app)
 
     private val backStack = ArrayDeque<Screen>()
+
+    /**
+     * Where Home was when a card on it opened a film's page: Back puts the focus on that card
+     * again, with the page and the row scrolled as they were. Read (and cleared) by Home.
+     */
+    data class HomeSpot(
+        val rowTitle: String, val ratingKey: String, val index: Int,
+        val listIndex: Int, val listOffset: Int, val rowIndex: Int, val rowOffset: Int,
+    )
+    var homeSpot: HomeSpot? = null
     private val _screen = MutableStateFlow<Screen>(Screen.Home)
     val screen: StateFlow<Screen> = _screen
 
@@ -328,6 +338,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         if (_screen.value == Screen.Dashboard) stop()
         backStack.clear()
+        homeSpot = null // a tab starts Home afresh
         if (s != Screen.Home) backStack.addLast(Screen.Home)
         _screen.value = s
     }

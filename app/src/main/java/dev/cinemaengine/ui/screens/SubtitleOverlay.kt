@@ -124,9 +124,14 @@ private fun TextBlock(lines: List<StyledSubtitle>, modifier: Modifier) {
         }
     }
     val base = TextStyle(fontSize = 30.sp, lineHeight = 38.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center)
-    Box(modifier.padding(horizontal = 120.dp)) {
-        // Outline underneath, fill on top: readable on any picture without a box behind it.
-        Text(text, style = base.copy(color = Color.Black, drawStyle = Stroke(width = 6f)))
-        Text(text, style = base.copy(color = Color.White))
+    // Subtitle text keeps its full reading size: it is not shrunk with the rest of the UI.
+    Box(modifier) {
+        dev.cinemaengine.ui.UnscaledUi {
+            Box(Modifier.padding(horizontal = 120.dp)) {
+                // Outline underneath, fill on top: readable on any picture without a box behind it.
+                Text(text, style = base.copy(color = Color.Black, drawStyle = Stroke(width = 6f)))
+                Text(text, style = base.copy(color = Color.White))
+            }
+        }
     }
 }

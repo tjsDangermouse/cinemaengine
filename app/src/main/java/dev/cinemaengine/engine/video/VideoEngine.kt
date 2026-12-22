@@ -47,6 +47,11 @@ class VideoEngine(
         const val EARLY_US = 30_000L
         const val STARVATION_LIMIT_MS = 30_000L
 
+        /** The Android emulator (goldfish/ranchu), never a Fire TV. Gates the debug-only software decoder. */
+        fun isEmulator(): Boolean =
+            Build.HARDWARE in setOf("goldfish", "ranchu") || Build.PRODUCT.startsWith("sdk_gphone") ||
+                Build.FINGERPRINT.startsWith("generic")
+
         fun decoderCandidates(): List<DecoderCandidate> =
             MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.filter { !it.isEncoder }.flatMap { info ->
                 info.supportedTypes.map { t ->

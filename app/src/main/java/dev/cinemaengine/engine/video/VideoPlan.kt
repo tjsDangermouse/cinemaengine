@@ -156,11 +156,34 @@ object VideoPlanner {
      * [hdr10Only]: a test path for Dolby Vision films (e.g. to see whether a black-level flicker comes
      * from Dolby Vision processing): the HDR10 base layer on the HEVC decoder, RPU and EL dropped.
      */
-    fun plan(c: VideoConfig, decoders: List<DecoderCandidate>, hdr10Only: Boolean = false): Result {
-        // Only hardware, non-secure decoders: software decoding is never a fallback for video.
+    fun plan(
+        c: VideoConfig,
+        decoders: List<DecoderCandidate>,
+        hdr10Only: Boolean = false,
+        allowSoftware: Boolean = false,
+    ): Result {
+        val r = planWith(c, decoders, hdr10Only, allowSoftware)
+        if (r !is Result.Ok || decoders.none { it.name == r.plan.decoderName && !it.hardware }) return r
+        return Result.Ok(
+            r.plan.copy(
+                outputLabel = "${r.plan.outputLabel} · SOFTWARE DECODER (emulator debug build)",
+                notes = r.plan.notes + "No hardware decoder: software decoder ${r.plan.decoderName} used " +
+                    "because this is a debug build on an emulator. Never done on the Fire TV or in release builds.",
+            ),
+        )
+    }
+
+    /**
+     * [allowSoftware]: emulator debug builds only (see BuildConfig.DEBUG and [isEmulator]), so the
+     * player screen can be tested without hardware. Hardware decoders are still preferred.
+     */
+    private fun planWith(c: VideoConfig, decoders: List<DecoderCandidate>, hdr10Only: Boolean, allowSoftware: Boolean): Result {
+        // Only hardware, non-secure decoders: software decoding is never a fallback for video
+        // (except on an emulator in a debug build, labelled as such by plan()).
         val usable = decoders.filter { it.hardware && !it.secure }
+        val software = if (allowSoftware) decoders.filter { !it.hardware && !it.secure } else emptyList()
         fun firstFor(mime: String, profile: Int? = null) =
-            usable.firstOrNull { it.mime == mime && (profile == null || profile in it.profiles) }
+            (usable + software).firstOrNull { it.mime == mime && (profile == null || profile in it.profiles) }
 
         val notes = mutableListOf<String>()
         val dv = c.dvProfile

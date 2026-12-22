@@ -143,4 +143,23 @@ class VideoPlannerTest {
         assertArrayEquals(pps, parts[1])
         assertEquals(1, VideoPlanner.splitCsd("video/hevc", sps + pps).size)
     }
+
+    // Debug builds on an emulator may use a software decoder so the player screen can be tested.
+    private val emulator = listOf(DecoderCandidate("c2.android.avc.decoder", "video/avc", false, false, setOf(8)))
+
+    @Test fun softwareDecoderIsRefusedByDefault() {
+        assertTrue(VideoPlanner.plan(cfg(mime = "video/avc", trc = 1), emulator) is VideoPlanner.Result.Error)
+    }
+
+    @Test fun softwareDecoderAllowedOnlyWhenAskedAndLabelled() {
+        val p = ok(VideoPlanner.plan(cfg(mime = "video/avc", trc = 1), emulator, allowSoftware = true))
+        assertEquals("c2.android.avc.decoder", p.decoderName)
+        assertTrue(p.outputLabel.contains("SOFTWARE DECODER"))
+    }
+
+    @Test fun hardwareDecoderStillPreferredWhenSoftwareAllowed() {
+        val p = ok(VideoPlanner.plan(cfg(), fireTv, allowSoftware = true))
+        assertEquals("OMX.MTK.VIDEO.DECODER.HEVC", p.decoderName)
+        assertTrue(!p.outputLabel.contains("SOFTWARE"))
+    }
 }

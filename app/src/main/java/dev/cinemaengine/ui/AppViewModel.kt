@@ -48,6 +48,7 @@ import dev.cinemaengine.provider.Resolution
 import dev.cinemaengine.provider.dlna.DlnaDevice
 import dev.cinemaengine.provider.dlna.DlnaDiscovery
 import dev.cinemaengine.provider.dlna.DlnaProvider
+import dev.cinemaengine.BuildConfig
 import dev.cinemaengine.provider.plex.PlexStreamMap
 import dev.cinemaengine.validation.RecentSources
 import dev.cinemaengine.validation.ValidationRecord
@@ -989,7 +990,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 error("Video: ${JSONObject(json).optString("error")}"); null
             } else {
                 val config = VideoConfig.parse(json)
-                when (val p = VideoPlanner.plan(config, VideoEngine.decoderCandidates(), hdr10Only = playerHdr10Only)) {
+                when (val p = VideoPlanner.plan(
+                    config, VideoEngine.decoderCandidates(), hdr10Only = playerHdr10Only,
+                    allowSoftware = BuildConfig.DEBUG && VideoEngine.isEmulator(),
+                )) {
                     is VideoPlanner.Result.Error -> { error("Video: ${p.message}"); null }
                     is VideoPlanner.Result.Ok -> {
                         val plan = p.plan

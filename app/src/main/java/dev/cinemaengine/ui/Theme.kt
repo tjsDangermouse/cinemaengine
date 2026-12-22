@@ -45,8 +45,10 @@ object Palette {
     val Background = Color(0xFF0A0908)
     val Panel = Color(0xFF141210)
     val PanelFocused = Color(0xFF2B241B)
-    val Accent = Color(0xFFE0A85E)
-    val Text = Color(0xFFEDE6DA)
+    /** The gold of "Engine" in the logo. */
+    val Accent = Color(0xFFD3B075)
+    /** The cream of "Cinema" in the logo. */
+    val Text = Color(0xFFF8F2E6)
     val Muted = Color(0xFF9A9184)
     val Good = Color(0xFF93C47D)
     val Warn = Color(0xFFE8C15A)
@@ -56,7 +58,7 @@ object Palette {
     val Key = Color(0xE61D1E21)
     val KeyFocused = Color(0xF214140F)
     /** The gold-beige of technical lines under titles (4K UHD · Dolby Vision · Dolby Atmos). */
-    val TechLine = Color(0xFFD2BC8E)
+    val TechLine = Accent
 }
 
 /** Poppins (SIL Open Font License, docs/licenses/Poppins-OFL.txt): the app's one typeface. */

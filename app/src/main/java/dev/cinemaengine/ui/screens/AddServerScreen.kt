@@ -14,6 +14,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import dev.cinemaengine.ui.AppViewModel
@@ -34,9 +35,10 @@ fun AddServerScreen(vm: AppViewModel) {
 
     Column(Modifier.fillMaxSize().padding(horizontal = 48.dp, vertical = 32.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         ScreenTitle("Add media server", "Use this when automatic discovery does not find the server.")
-        TvTextField(text, { text = it }, field, KeyboardType.Uri, onSubmit = { vm.addServer(text) }, placeholder = "192.168.1.10")
+        val connectButton = remember { FocusRequester() }
+        TvTextField(text, { text = it }, field, KeyboardType.Uri, onSubmit = { vm.addServer(text) }, placeholder = "192.168.1.10", down = connectButton)
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            FocusButton(if (state.running) "Connecting…" else "Connect", { vm.addServer(text) }, enabled = !state.running && text.isNotBlank())
+            FocusButton(if (state.running) "Connecting…" else "Connect", { vm.addServer(text) }, Modifier.focusRequester(connectButton), enabled = !state.running && text.isNotBlank())
             FocusButton("Cancel", { vm.back() })
             FocusButton("Forget added servers", { vm.forgetManualServers() })
         }

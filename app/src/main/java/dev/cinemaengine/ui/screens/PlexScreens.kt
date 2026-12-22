@@ -74,36 +74,6 @@ fun plexServerSubtitle(r: PlexServerRecord): String = listOfNotNull(
 
 // ---------------------------------------------------------------------------------- home panels
 
-/** The Plex part of the app's home screen: account and servers. [first] gets initial focus. */
-@Composable
-fun PlexServersPanel(vm: AppViewModel, first: FocusRequester) {
-    val account by vm.plex.accountState.collectAsState()
-    val servers by vm.plex.servers.collectAsState()
-    val disc by vm.plex.discovery.collectAsState()
-    val connect by vm.plex.connect.collectAsState()
-    SectionTitle("Plex")
-    var focusTaken = false
-    fun firstMod(): Modifier = if (!focusTaken) { focusTaken = true; Modifier.focusRequester(first) } else Modifier
-    servers.forEach { r ->
-        FocusButton(
-            if (connect?.running == true && connect?.serverName == r.name) "Connecting to ${r.name}…" else r.name,
-            { vm.plex.openServer(r) }, Modifier.fillMaxWidth().then(firstMod()),
-            subtitle = plexServerSubtitle(r),
-        )
-    }
-    if (!account.signedIn) {
-        FocusButton("Sign in to Plex", { vm.plex.startSignIn() }, Modifier.fillMaxWidth().then(firstMod()), subtitle = "Enter a code at ${PlexTv.LINK_URL} on your phone or computer")
-    }
-    FocusButton(
-        if (disc.running) "Looking for Plex servers…" else "Look for Plex servers again",
-        { vm.plex.refreshServers() }, Modifier.fillMaxWidth().then(firstMod()), enabled = !disc.running,
-    )
-    FocusButton("Add Plex server by address", { vm.navigate(Screen.PlexAddServer) }, Modifier.fillMaxWidth())
-    if (account.signedIn) {
-        FocusButton("Sign out of Plex", { vm.plex.signOut() }, Modifier.fillMaxWidth(), subtitle = "Signed in as ${account.user}")
-    }
-}
-
 /** Discovery and connection status for the home screen's right-hand column. */
 @Composable
 fun PlexStatusPanel(vm: AppViewModel) {
@@ -184,9 +154,10 @@ fun PlexAddServerScreen(vm: AppViewModel) {
     InitialFocus(field, Unit)
     Column(Modifier.fillMaxSize().padding(horizontal = 48.dp, vertical = 28.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         ScreenTitle("Add Plex server", "For a server that isn't found automatically (another network or VLAN, or multicast blocked).")
-        TvTextField(text, { text = it }, field, KeyboardType.Uri, onSubmit = { vm.plex.addServer(text) }, placeholder = "192.168.1.10")
+        val connectButton = remember { FocusRequester() }
+        TvTextField(text, { text = it }, field, KeyboardType.Uri, onSubmit = { vm.plex.addServer(text) }, placeholder = "192.168.1.10", down = connectButton)
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            FocusButton(if (state.running) "Connecting…" else "Connect", { vm.plex.addServer(text) }, enabled = !state.running && text.isNotBlank())
+            FocusButton(if (state.running) "Connecting…" else "Connect", { vm.plex.addServer(text) }, Modifier.focusRequester(connectButton), enabled = !state.running && text.isNotBlank())
             FocusButton("Cancel", { vm.back() })
             FocusButton("Forget added Plex servers", { vm.plex.forgetManualServers() })
         }
@@ -203,77 +174,6 @@ fun PlexAddServerScreen(vm: AppViewModel) {
     }
 }
 
-// ---------------------------------------------------------------------------------- server home
-
-@Composable
-fun PlexHomeScreen(vm: AppViewModel) {
-    val server by vm.plex.server.collectAsState()
-    val home by vm.plex.home.collectAsState()
-    val account by vm.plex.accountState.collectAsState()
-    val srv = server ?: return
-    val first = remember { FocusRequester() }
-    InitialFocus(first, srv.machineId)
-    val now = rememberNow(home.loading)
-    Column(Modifier.fillMaxSize().padding(horizontal = 48.dp, vertical = 20.dp)) {
-        ScreenTitle(
-            srv.name,
-            listOfNotNull(
-                account.user?.let { "Signed in as $it" } ?: "Not signed in",
-                "connected via ${srv.connection.label}",
-                srv.version.takeIf { it.isNotEmpty() }?.let { "Plex Media Server ${it.substringBefore('-')}" },
-            ).joinToString("  ·  "),
-        )
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp), contentPadding = PaddingValues(bottom = 24.dp)) {
-            item {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(vertical = 6.dp, horizontal = 4.dp)) {
-                    item { FocusButton("Search", { vm.navigate(Screen.PlexSearch) }, Modifier.focusRequester(first)) }
-                    home.sections.filter { it.supported }.forEach { sec ->
-                        item {
-                            FocusButton(sec.title, { vm.plex.openBrowse("/library/sections/${sec.key}/all", sec.title, sec.key) }, subtitle = if (sec.type == "show") "TV" else "Films")
-                        }
-                    }
-                }
-            }
-            item {
-                when {
-                    home.loading -> Note("Loading from the server… %.1f s (each request gives up after %d s)".format((now - home.loadingSinceMs) / 1000.0, PlexController.REQUEST_LIMIT_S))
-                    home.error != null -> Column {
-                        Text(home.error!!, fontSize = 15.sp, color = Palette.Bad)
-                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(top = 6.dp)) {
-                            FocusButton("Retry", { vm.plex.loadHome() })
-                            if (!account.signedIn) FocusButton("Sign in to Plex", { vm.plex.startSignIn() })
-                        }
-                    }
-                }
-                home.rowProblems.forEach { Note(it, Palette.Warn) }
-                val unsupported = home.sections.filterNot { it.supported }
-                if (unsupported.isNotEmpty()) Note("Not shown (music and photo libraries aren't supported): ${unsupported.joinToString { it.title }}")
-            }
-            if (home.continueWatching.isNotEmpty()) item { PlexRow(vm, "Continue watching", home.continueWatching) }
-            if (home.recentlyAdded.isNotEmpty()) item { PlexRow(vm, "Recently added", home.recentlyAdded) }
-        }
-    }
-}
-
-@Composable
-private fun PlexRow(vm: AppViewModel, title: String, items: List<PlexItem>) {
-    val server by vm.plex.server.collectAsState()
-    Column {
-        SectionTitle(title)
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp), contentPadding = PaddingValues(vertical = 8.dp, horizontal = 6.dp)) {
-            itemsIndexed(items, key = { i, it -> "$i:${it.ratingKey}" }) { _, item ->
-                PlexCard(
-                    server, item, { vm.plex.openItem(item) },
-                    subtitle = when (item.type) {
-                        "episode" -> listOfNotNull(item.grandparentTitle, item.episodeCode).joinToString(" · ")
-                        else -> null
-                    },
-                )
-            }
-        }
-    }
-}
-
 // ---------------------------------------------------------------------------------- browse grid
 
 @Composable
@@ -287,7 +187,7 @@ fun PlexBrowseScreen(vm: AppViewModel, screen: Screen.PlexBrowse) {
     InitialFocus(focus, screen.path, st.items.isNotEmpty(), st.error != null)
     val now = rememberNow(st.loading)
     val wide = st.items.isNotEmpty() && st.items.all { it.type == "episode" }
-    Column(Modifier.fillMaxSize().padding(horizontal = 48.dp, vertical = 16.dp)) {
+    Column(Modifier.fillMaxSize().padding(start = if (screen.sectionKey != null) ContentStart else 48.dp, end = 48.dp, top = 28.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             ScreenTitle(
                 screen.title,
@@ -511,7 +411,7 @@ fun PlexSearchScreen(vm: AppViewModel) {
     val field = remember { FocusRequester() }
     InitialFocus(field, Unit)
     val now = rememberNow(st.running)
-    Column(Modifier.fillMaxSize().padding(horizontal = 48.dp, vertical = 16.dp)) {
+    Column(Modifier.fillMaxSize().padding(start = ContentStart, end = 48.dp, top = 28.dp)) {
         ScreenTitle("Search", server?.name)
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Box(Modifier.width(520.dp)) {

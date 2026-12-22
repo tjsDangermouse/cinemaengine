@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.ui.Alignment
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.runtime.collectAsState
@@ -20,7 +21,10 @@ import dev.cinemaengine.engine.audio.OutputMode
 import dev.cinemaengine.engine.diagnostics.DiagnosticsLog
 import dev.cinemaengine.ui.AppHeader
 import dev.cinemaengine.ui.AppViewModel
+import dev.cinemaengine.ui.CinemaIcons
 import dev.cinemaengine.ui.CinemaTheme
+import dev.cinemaengine.ui.NavRail
+import dev.cinemaengine.ui.RailItem
 import dev.cinemaengine.ui.Screen
 import dev.cinemaengine.ui.screens.AddServerScreen
 import dev.cinemaengine.ui.screens.CapabilitiesScreen
@@ -35,7 +39,7 @@ import dev.cinemaengine.ui.screens.UrlScreen
 import dev.cinemaengine.ui.screens.PlexAddServerScreen
 import dev.cinemaengine.ui.screens.PlexBrowseScreen
 import dev.cinemaengine.ui.screens.PlexDetailScreen
-import dev.cinemaengine.ui.screens.PlexHomeScreen
+import dev.cinemaengine.ui.screens.SettingsScreen
 import dev.cinemaengine.ui.screens.PlexSearchScreen
 import dev.cinemaengine.ui.screens.PlexSignInScreen
 
@@ -102,29 +106,77 @@ class MainActivity : ComponentActivity() {
             PlayerScreen(vm)  // full screen, no header
             return
         }
-        // The logo header stays fixed on every screen; each screen scrolls in the space below it.
+        // Home cinema screens: full-bleed, no header. The top-level ones carry the navigation rail.
+        val railId = railId(screen)
+        if (railId != null || screen.isCinemaScreen()) {
+            Box(Modifier.fillMaxSize()) {
+                CinemaContent(vm, screen)
+                if (railId != null) RootRail(vm, railId, Modifier.align(Alignment.CenterStart))
+            }
+            return
+        }
+        // Diagnostic and test screens keep the logo header; each scrolls in the space below it.
         Column(Modifier.fillMaxSize()) {
             AppHeader()
             Box(Modifier.fillMaxWidth().weight(1f)) {
                 when (screen) {
-                    Screen.Home -> HomeScreen(vm)
                     Screen.AddServer -> AddServerScreen(vm)
                     Screen.Library -> LibraryScreen(vm)
                     Screen.UrlEntry -> UrlScreen(vm)
                     Screen.Tracks -> TracksScreen(vm)
                     Screen.Dashboard -> DashboardScreen(vm)
-                    Screen.Player -> Unit
                     Screen.Capabilities -> CapabilitiesScreen(vm)
                     Screen.Results -> ResultsScreen(vm)
                     Screen.Log -> LogScreen(vm)
-                    Screen.PlexSignIn -> PlexSignInScreen(vm)
-                    Screen.PlexAddServer -> PlexAddServerScreen(vm)
-                    Screen.PlexHome -> PlexHomeScreen(vm)
-                    Screen.PlexSearch -> PlexSearchScreen(vm)
-                    is Screen.PlexBrowse -> PlexBrowseScreen(vm, screen as Screen.PlexBrowse)
-                    is Screen.PlexDetail -> PlexDetailScreen(vm, screen as Screen.PlexDetail)
+                    else -> Unit
                 }
             }
         }
+    }
+
+    @Composable
+    private fun CinemaContent(vm: AppViewModel, screen: Screen) {
+        when (screen) {
+            Screen.Home -> HomeScreen(vm)
+            Screen.Settings -> SettingsScreen(vm)
+            Screen.PlexSignIn -> PlexSignInScreen(vm)
+            Screen.PlexAddServer -> PlexAddServerScreen(vm)
+            Screen.PlexSearch -> PlexSearchScreen(vm)
+            is Screen.PlexBrowse -> PlexBrowseScreen(vm, screen)
+            is Screen.PlexDetail -> PlexDetailScreen(vm, screen)
+            else -> Unit
+        }
+    }
+
+    private fun Screen.isCinemaScreen(): Boolean = when (this) {
+        Screen.Home, Screen.Settings, Screen.PlexSignIn, Screen.PlexAddServer, Screen.PlexSearch,
+        is Screen.PlexBrowse, is Screen.PlexDetail -> true
+        else -> false
+    }
+
+    /** The rail's selected entry on a top-level screen; null where the rail isn't shown. */
+    private fun railId(screen: Screen): String? = when (screen) {
+        Screen.Home -> "home"
+        Screen.PlexSearch -> "search"
+        Screen.Settings -> "settings"
+        is Screen.PlexBrowse -> screen.sectionKey?.let { "lib:$it" }
+        else -> null
+    }
+
+    @Composable
+    private fun RootRail(vm: AppViewModel, selectedId: String, modifier: Modifier) {
+        val server by vm.plex.server.collectAsState()
+        val home by vm.plex.home.collectAsState()
+        val items = buildList {
+            add(RailItem("home", "Home", CinemaIcons.Home) { vm.goTo(Screen.Home) })
+            if (server != null) {
+                add(RailItem("search", "Search", CinemaIcons.Search) { vm.goTo(Screen.PlexSearch) })
+                home.sections.filter { it.supported }.forEach { sec ->
+                    add(RailItem("lib:${sec.key}", sec.title, if (sec.type == "show") CinemaIcons.Tv else CinemaIcons.Film) { vm.plex.openLibrary(sec) })
+                }
+            }
+        }
+        val bottom = listOf(RailItem("settings", "Settings", CinemaIcons.Settings) { vm.goTo(Screen.Settings) })
+        NavRail(items, bottom, selectedId, modifier)
     }
 }

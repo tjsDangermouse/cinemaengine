@@ -67,7 +67,10 @@ import java.util.Date
 import java.util.Locale
 
 sealed interface Screen {
+    /** The connected Plex server's home, or the way to connect one. The app's root. */
     data object Home : Screen
+    /** Plex account and servers, DLNA, and the diagnostic and test tools. */
+    data object Settings : Screen
     data object AddServer : Screen
     data object Library : Screen
     data object UrlEntry : Screen
@@ -81,7 +84,6 @@ sealed interface Screen {
     // Phase 4: Plex
     data object PlexSignIn : Screen
     data object PlexAddServer : Screen
-    data object PlexHome : Screen
     data object PlexSearch : Screen
     /** A grid of items at [path]; [sectionKey] adds the All / Collections switch of a library. */
     data class PlexBrowse(val path: String, val title: String, val sectionKey: String? = null) : Screen
@@ -226,6 +228,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         override fun back() {
             this@AppViewModel.back()
         }
+        override fun goTo(s: Screen) = this@AppViewModel.goTo(s)
         override fun currentScreen(): Screen = _screen.value
         override fun play(request: PlexController.PlayRequest) = playPlex(request)
     })
@@ -279,6 +282,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun navigate(s: Screen) {
         backStack.addLast(_screen.value)
+        _screen.value = s
+    }
+
+    /**
+     * A top-level destination (the navigation rail): the back stack is reset so Back from any of
+     * them returns to Home, and Back on Home leaves the app.
+     */
+    fun goTo(s: Screen) {
+        if (_screen.value == Screen.Player) {
+            stopPlayer()
+            endPlexPlayback()
+        }
+        if (_screen.value == Screen.Dashboard) stop()
+        backStack.clear()
+        if (s != Screen.Home) backStack.addLast(Screen.Home)
         _screen.value = s
     }
 

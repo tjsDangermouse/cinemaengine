@@ -49,6 +49,7 @@ class PlexController(private val app: Application, private val scope: CoroutineS
         fun navigate(s: Screen)
         fun replace(s: Screen)
         fun back()
+        fun goTo(s: Screen)
         fun currentScreen(): Screen
         fun play(request: PlayRequest)
     }
@@ -213,7 +214,21 @@ class PlexController(private val app: Application, private val scope: CoroutineS
                 mapOf("servers" to merged.joinToString("; ") { it.toString() }, "problems" to problems.joinToString("; "), "ms" to now() - _discovery.value.startedMs),
             )
             _discovery.value = _discovery.value.copy(running = false, summary = summary, problems = problems.toList())
+            onMain { autoConnect(merged) }
         }
+    }
+
+    /**
+     * Opens the last-used server when nothing is connected yet (at start-up and after signing in),
+     * or the only server found if none was ever chosen. Stays on the current screen: Home shows
+     * the progress and the result.
+     */
+    private fun autoConnect(servers: List<PlexServerRecord>) {
+        if (_server.value != null || _connect.value?.running == true) return
+        val last = account.lastServer
+        val record = servers.firstOrNull { it.machineId == last } ?: servers.singleOrNull()?.takeIf { last == null } ?: return
+        DiagnosticsLog.i("plex", "Connecting to the last-used server", mapOf("server" to record.name))
+        openServer(record, fromUser = false)
     }
 
     private fun gdmSearch(problems: MutableList<String>): List<PlexServerRecord> {
@@ -266,8 +281,12 @@ class PlexController(private val app: Application, private val scope: CoroutineS
     private val _server = MutableStateFlow<PlexServer?>(null)
     val server: StateFlow<PlexServer?> = _server
 
-    /** Tries every usable address of the server at once (3 s each) and keeps the best that answers. */
-    fun openServer(record: PlexServerRecord) {
+    /**
+     * Tries every usable address of the server at once (3 s each) and keeps the best that answers.
+     * [fromUser]: chosen in Settings, so Home is shown once connected; otherwise (auto-connect)
+     * the current screen stays.
+     */
+    fun openServer(record: PlexServerRecord, fromUser: Boolean = true) {
         if (_connect.value?.running == true) return
         _connect.value = ConnectState(record.name, running = true, startedMs = now())
         scope.launch(Dispatchers.IO) {
@@ -318,7 +337,7 @@ class PlexController(private val app: Application, private val scope: CoroutineS
             _search.value = SearchState()
             _home.value = HomeState(loading = true, loadingSinceMs = now())
             _connect.value = null
-            onMain { host.navigate(Screen.PlexHome) }
+            if (fromUser) onMain { host.goTo(Screen.Home) }
             loadHome()
         }
     }
@@ -423,6 +442,16 @@ class PlexController(private val app: Application, private val scope: CoroutineS
         }
         val screen = Screen.PlexBrowse(path, title, sectionKey)
         if (replace) host.replace(screen) else host.navigate(screen)
+    }
+
+    /** A library from the navigation rail: a top-level destination (the back stack resets). */
+    fun openLibrary(section: PlexSection) {
+        val path = "/library/sections/${section.key}/all"
+        if (_browse.value[path] == null || _browse.value[path]?.error != null) {
+            _browse.update { it + (path to BrowseState(path, section.title)) }
+            loadMore(path)
+        }
+        host.goTo(Screen.PlexBrowse(path, section.title, section.key))
     }
 
     fun loadMore(path: String) {

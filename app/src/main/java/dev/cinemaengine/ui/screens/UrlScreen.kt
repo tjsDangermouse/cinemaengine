@@ -13,6 +13,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import dev.cinemaengine.ui.AppViewModel
@@ -34,17 +35,18 @@ fun UrlScreen(vm: AppViewModel) {
         val url = text.trim()
         if (url.startsWith("http://") || url.startsWith("https://")) {
             vm.openUrl(url)
-            vm.navigate(dev.cinemaengine.ui.Screen.Home)
         }
     }
 
     Column(Modifier.fillMaxSize().padding(horizontal = 48.dp, vertical = 32.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         ScreenTitle("Direct URL (diagnostic)", "Streams one HTTP/HTTPS URL without DLNA. Use it to separate discovery problems from streaming or audio problems.")
-        TvTextField(text, { text = it }, field, KeyboardType.Uri, onSubmit = { submit() })
+        val openButton = remember { FocusRequester() }
+        TvTextField(text, { text = it }, field, KeyboardType.Uri, onSubmit = { submit() }, down = openButton)
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            FocusButton("Open", { submit() })
+            FocusButton("Open", { submit() }, Modifier.focusRequester(openButton))
             FocusButton("Cancel", { vm.back() })
         }
+        OpenStatusPanel(vm)
         SectionTitle("Notes")
         Note("The server must support byte-range requests. Original-file delivery cannot be verified in advance for a direct URL; the delivery check still compares headers and FFmpeg's analysis.")
         Note("A DLNA resource URL from the diagnostic log can be pasted here to test the same stream outside the browser.")

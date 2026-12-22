@@ -22,6 +22,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -130,7 +133,7 @@ fun FocusButton(
     }
 }
 
-/** Fixed app header shown above every screen: the logo and the current phase. */
+/** Header of the diagnostic and test screens (the home cinema screens have none). */
 @Composable
 fun AppHeader() {
     Column(Modifier.fillMaxWidth().padding(start = 48.dp, end = 48.dp, top = 24.dp)) {
@@ -140,7 +143,7 @@ fun AppHeader() {
             modifier = Modifier.width(220.dp).padding(bottom = 4.dp),
         )
         Text(
-            "Phase 4 (Plex): sign-in, libraries, search, resume and watched state, original files only  ·  v${dev.cinemaengine.BuildConfig.VERSION_NAME}",
+            "Diagnostics and test tools  ·  v${dev.cinemaengine.BuildConfig.VERSION_NAME}",
             fontSize = 13.sp, color = Palette.Muted,
         )
     }
@@ -181,12 +184,26 @@ fun TvTextField(
     keyboardType: androidx.compose.ui.text.input.KeyboardType,
     onSubmit: () -> Unit,
     placeholder: String = "",
+    /** Where Down goes (the form's main button); by default the nearest control below. */
+    down: androidx.compose.ui.focus.FocusRequester? = null,
 ) {
     var focused by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
     val shape = RoundedCornerShape(8.dp)
+    val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
     Box(
         Modifier
             .fillMaxWidth()
+            // A single-line field keeps Up and Down for its cursor, which traps the remote in it:
+            // send them on to the controls above and below instead.
+            .onPreviewKeyEvent { ev ->
+                if (ev.type != androidx.compose.ui.input.key.KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                when (ev.key) {
+                    androidx.compose.ui.input.key.Key.DirectionDown ->
+                        down?.let { runCatching { it.requestFocus() }.isSuccess } ?: focusManager.moveFocus(androidx.compose.ui.focus.FocusDirection.Down)
+                    androidx.compose.ui.input.key.Key.DirectionUp -> focusManager.moveFocus(androidx.compose.ui.focus.FocusDirection.Up)
+                    else -> false
+                }
+            }
             .background(Palette.Panel, shape)
             .border(BorderStroke(if (focused) 3.dp else 1.dp, if (focused) Palette.Accent else Palette.Muted), shape)
             .padding(14.dp),

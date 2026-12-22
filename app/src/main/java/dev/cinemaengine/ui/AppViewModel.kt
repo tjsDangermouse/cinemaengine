@@ -558,9 +558,38 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 ),
             )
             plexNowPlaying = PlexController.NowPlaying(req.server, req.item.ratingKey, req.part.durationMs ?: req.item.durationMs, name)
+            _plexPlayingKey.value = req.item.ratingKey
             setPlexSubtitles(s, req)
             playFilm(stream, startUs = req.startMs * 1000)
         }) { HttpMediaSource(req.resolved.url, req.resolved.requestHeaders) }
+    }
+
+    private val _plexPlayingKey = MutableStateFlow<String?>(null)
+    /** The rating key of the Plex film or episode on the Player (null for anything else): its versions show there. */
+    val plexPlayingKey: StateFlow<String?> = _plexPlayingKey
+
+    /**
+     * Switches the Plex film on the Player to another version (another file) and carries on from
+     * the same time, in the same audio and subtitle languages where the new file has them. The
+     * film stops (Plex gets the position), and the new file opens behind the loading cover.
+     */
+    fun switchPlexVersion(index: Int) {
+        val rk = _plexPlayingKey.value ?: return
+        if (plex.details.value[rk]?.mediaIndex == index) return
+        val s = _session.value
+        val st = _status.value
+        val pos = st.positionUs.takeIf { it >= 0 } ?: st.lastWrittenPtsUs
+        val posMs = if (s != null && pos >= 0) ((pos - s.info.startTimeUs) / 1000).coerceAtLeast(0) else plexNowPlaying?.positionMs ?: 0
+        val choice = _subtitleChoice.value
+        val keep = PlexController.KeepTracks(
+            audioLanguage = _selected.value?.language.orEmpty(),
+            subtitlesOn = choice != null,
+            subtitleLanguage = choice?.plex?.languageCode.orEmpty(),
+        )
+        DiagnosticsLog.i("plex", "Switching version", mapOf("ratingKey" to rk, "version" to index + 1, "positionMs" to posMs, "keep" to keep))
+        plex.chooseVersion(rk, index)
+        if (_screen.value == Screen.Player) back()
+        plex.play(rk, fromStart = false, startMs = posMs, keep = keep)
     }
 
     /** Called every 250 ms: reports the Plex item's progress on a state change and every 10 s. */
@@ -589,6 +618,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private fun endPlexPlayback() {
         val np = plexNowPlaying ?: return
         plexNowPlaying = null
+        _plexPlayingKey.value = null
         val job = if (np.lastState != "stopped" && np.lastState != null) plex.reportTimeline(np, "stopped", np.positionMs) else null
         np.lastState = "stopped"
         DiagnosticsLog.i("plex", "Plex playback ended", mapOf("item" to np.title, "positionMs" to np.positionMs, "reports" to np.reports, "failedReports" to np.failures))

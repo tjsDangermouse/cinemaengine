@@ -1,6 +1,8 @@
 package dev.cinemaengine.ui.screens
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -40,6 +42,7 @@ import dev.cinemaengine.ui.AppViewModel
 import dev.cinemaengine.ui.CinemaIcons
 import dev.cinemaengine.ui.HeroBackdrop
 import dev.cinemaengine.ui.InitialFocus
+import dev.cinemaengine.ui.LoadingRing
 import dev.cinemaengine.ui.NavTab
 import dev.cinemaengine.ui.Palette
 import dev.cinemaengine.ui.PillButton
@@ -76,7 +79,7 @@ private fun ServerHome(vm: AppViewModel, server: PlexServer, featuredKey: String
     val details by vm.plex.details.collectAsState()
     val opening by vm.opening.collectAsState()
     val openFailure by vm.openFailure.collectAsState()
-    val now = rememberNow(home.loading || opening != null)
+    val now = rememberNow(home.loading)
     val rows = listOfNotNull(
         home.continueWatching.takeIf { it.isNotEmpty() }?.let { Triple("Continue watching", it, true) },
         home.recentlyAdded.filter { it.type != "episode" }.takeIf { it.isNotEmpty() }?.let { Triple("Recently added", it, false) },
@@ -96,11 +99,13 @@ private fun ServerHome(vm: AppViewModel, server: PlexServer, featuredKey: String
     }
     val watch = remember { FocusRequester() }
     // Closing a panel puts focus back on the icon that opened it; otherwise Watch film has it.
+    val versionIcon = remember { FocusRequester() }
     val audioIcon = remember { FocusRequester() }
     val subtitleIcon = remember { FocusRequester() }
     val infoIcon = remember { FocusRequester() }
     var panelWasOpen by remember(server.machineId, featuredKey) { mutableStateOf(false) }
     val focusTarget = if (!panelWasOpen) watch else when (panelStart) {
+        FilmPanelStart.VERSION -> versionIcon
         FilmPanelStart.AUDIO -> audioIcon
         FilmPanelStart.SUBTITLES -> subtitleIcon
         FilmPanelStart.DETAILS -> infoIcon
@@ -110,7 +115,8 @@ private fun ServerHome(vm: AppViewModel, server: PlexServer, featuredKey: String
         panelWasOpen = true
         panelFor = item
     }
-    InitialFocus(focusTarget, server.machineId, featuredKey, hero != null, home.error != null, panelFor == null)
+    // opening == null is a key so focus comes back to the buttons if the film fails to open.
+    InitialFocus(focusTarget, server.machineId, featuredKey, hero != null, home.error != null, panelFor == null, opening == null)
     val list = androidx.compose.foundation.lazy.rememberLazyListState()
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     // Choosing a film card brings it up to the hero, with Watch film focused: Home is the film page.
@@ -156,6 +162,10 @@ private fun ServerHome(vm: AppViewModel, server: PlexServer, featuredKey: String
                                         icon = CinemaIcons.Restart, compact = true, enabled = opening == null, description = "Play from the start",
                                     )
                                 }
+                                // Several files for this film: choose which to watch (the best quality is chosen already).
+                                if (hero.isPlayable && (heroDetail?.takeIf { it.full }?.item?.media?.size ?: 0) > 1) {
+                                    PillButton("", { openPanel(hero, FilmPanelStart.VERSION) }, Modifier.focusRequester(versionIcon), icon = CinemaIcons.Versions, compact = true, description = "Version")
+                                }
                                 // Choose the soundtrack (and below, the subtitles) before playing: opens the panel on that page.
                                 if (hero.isPlayable) {
                                     PillButton("", { openPanel(hero, FilmPanelStart.AUDIO) }, Modifier.focusRequester(audioIcon), icon = CinemaIcons.Audio, compact = true, description = "Audio track")
@@ -169,8 +179,7 @@ private fun ServerHome(vm: AppViewModel, server: PlexServer, featuredKey: String
                                     icon = CinemaIcons.Info, compact = true, description = "Details",
                                 )
                             }
-                            HeroStatus(opening?.let { o -> "Opening the original file…  %.0f s".format((now - o.startedMs) / 1000.0) },
-                                openFailure?.let { "${it.category.label}: ${it.message}" } ?: heroDetail?.notice?.takeIf { it.startsWith("Not playable") || it.startsWith("Could not") || it.startsWith("Plex lists no") })
+                            HeroStatus(openFailure?.let { "${it.category.label}: ${it.message}" } ?: heroDetail?.notice?.takeIf { it.startsWith("Not playable") || it.startsWith("Could not") || it.startsWith("Plex lists no") })
                         }
                         home.loading -> {
                             Text(server.name, fontSize = 40.sp, fontWeight = FontWeight.Bold, color = Palette.Text)
@@ -214,7 +223,22 @@ private fun ServerHome(vm: AppViewModel, server: PlexServer, featuredKey: String
             }
         }
         panelFor?.let { FilmDetailsPanel(vm, it, start = panelStart, onClose = { panelFor = null }) }
+        if (opening != null) OpeningCover()
     }
+}
+
+/**
+ * Covers the screen while a film opens: black, with the gold ring turning in the middle, no text.
+ * The Player keeps the same cover up until the first picture. It holds the focus so the remote can't move around the page hidden behind it.
+ */
+@Composable
+private fun OpeningCover() {
+    val hold = remember { FocusRequester() }
+    InitialFocus(hold, Unit)
+    Box(
+        Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color.Black).focusRequester(hold).focusable(),
+        contentAlignment = Alignment.Center,
+    ) { LoadingRing() }
 }
 
 @Composable
@@ -244,8 +268,7 @@ private fun Hero(item: PlexItem, detail: PlexController.DetailState?) {
 }
 
 @Composable
-private fun HeroStatus(progress: String?, problem: String?) {
-    progress?.let { Text(it, fontSize = 14.sp, color = Palette.Text, modifier = Modifier.padding(top = 10.dp)) }
+private fun HeroStatus(problem: String?) {
     problem?.let { Text(it, fontSize = 14.sp, color = Palette.Bad, maxLines = 3, modifier = Modifier.padding(top = 10.dp)) }
 }
 

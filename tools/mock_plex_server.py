@@ -9,7 +9,8 @@ makes suitable ones), plus a GDM responder so the app can discover it on the LAN
   /library/sections/1/all          the films plus FILLER items (paging: X-Plex-Container-Start/Size)
   /library/sections/1/collections  one collection -> /library/collections/500/children
   /library/sections/2/all          one show -> season -> two episodes
-  /library/metadata/<id>           full metadata, streams from ffprobe; multi-audio.mkv gets two versions
+  /library/metadata/<id>           full metadata, streams from ffprobe; multi-audio.mkv gets two versions,
+                                   and <name>.version-<label>.mkv beside <name>.mkv is another version of it
   /hubs/continueWatching/items, /library/recentlyAdded, /hubs/search
   /:/timeline, /:/scrobble, /:/unscrobble, PUT /library/parts/<id>   recorded and logged
   /library/parts/<id>/<stamp>/file.<ext>   the file itself, with HTTP range support
@@ -91,7 +92,10 @@ def probe(path):
 class Library:
     def __init__(self, media, demo=False):
         self.media = media
-        files = sorted(f for f in os.listdir(media) if f.endswith(".mkv"))
+        # <name>.version-<label>.mkv beside <name>.mkv is another version of that film, not a film of its own.
+        all_mkv = sorted(f for f in os.listdir(media) if f.endswith(".mkv"))
+        files = [f for f in all_mkv if ".version-" not in f]
+        extra_versions = {f: [v for v in all_mkv if v.startswith(f.rsplit(".", 1)[0] + ".version-")] for f in files}
         # Films with a <name>.json sidecar (tools/fetch_sample_media.sh) are "real": they come first.
         files.sort(key=lambda f: not os.path.exists(os.path.join(media, f.rsplit(".", 1)[0] + ".json")))
         self.art = {}     # ratingKey -> {"thumb": path, "art": path} for real artwork files
@@ -104,7 +108,7 @@ class Library:
         for i, f in enumerate(files):
             rk = str(1000 + i)
             title = f.rsplit(".", 1)[0]
-            versions = [f] + (["ac3_5.1.mkv"] if f == "multi-audio.mkv" and "ac3_5.1.mkv" in files else [])
+            versions = [f] + (["ac3_5.1.mkv"] if f == "multi-audio.mkv" and "ac3_5.1.mkv" in files else []) + extra_versions[f]
             media_list = []
             for v in versions:
                 next_part += 1

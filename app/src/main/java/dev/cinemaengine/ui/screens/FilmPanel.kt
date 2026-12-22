@@ -48,18 +48,13 @@ import dev.cinemaengine.ui.TechTile
 
 private enum class Page { MAIN, AUDIO, SUBTITLES, VERSION, PART }
 
-/** Which page the panel opens on: Home's Audio and Subtitles icons go straight to their list. */
-enum class FilmPanelStart { DETAILS, AUDIO, SUBTITLES }
-
-private fun clock(ms: Long): String {
-    val s = ms / 1000
-    return if (s >= 3600) "%d:%02d:%02d".format(s / 3600, (s / 60) % 60, s % 60) else "%d:%02d".format(s / 60, s % 60)
-}
+/** Which page the panel opens on: Home's Version, Audio and Subtitles icons go straight to their list. */
+enum class FilmPanelStart { DETAILS, VERSION, AUDIO, SUBTITLES }
 
 /**
  * Home's Details panel for the featured film (there is no separate film page): the technical facts
- * on the left; on the right, playing from the start, audio, subtitles, version, split files, the
- * watched state and the audio test bench. Back goes up one page, then closes; focus stays inside.
+ * on the left; on the right, version, split files, the watched state and the audio test bench
+ * (playing from the start, audio and subtitles have their own icons on the film page). Back goes up one page, then closes; focus stays inside.
  */
 @Composable
 fun FilmDetailsPanel(vm: AppViewModel, item: PlexItem, start: FilmPanelStart = FilmPanelStart.DETAILS, onClose: () -> Unit) {
@@ -70,6 +65,7 @@ fun FilmDetailsPanel(vm: AppViewModel, item: PlexItem, start: FilmPanelStart = F
     val st = details[rk]
     // Home's Audio and Subtitles icons open straight on their page: there, a choice or Back closes the panel.
     val home = when (start) {
+        FilmPanelStart.VERSION -> Page.VERSION
         FilmPanelStart.AUDIO -> Page.AUDIO
         FilmPanelStart.SUBTITLES -> Page.SUBTITLES
         FilmPanelStart.DETAILS -> Page.MAIN
@@ -132,16 +128,12 @@ fun FilmDetailsPanel(vm: AppViewModel, item: PlexItem, start: FilmPanelStart = F
                 )
                 when (page) {
                     Page.MAIN -> {
-                        val resume = item.viewOffsetMs?.takeIf { it > 0 }
-                        if (resume != null) {
-                            OptionRow("Play from the start", { onClose(); vm.plex.playFromHome(item, fromStart = true) }, firstMod(), subtitle = "Resume point: ${clock(resume)}", enabled = opening == null)
-                        }
-                        if (part != null) {
-                            OptionRow("Audio", { page = Page.AUDIO }, firstMod(), subtitle = full.audio?.label ?: "none")
-                            if (part.subtitles.isNotEmpty()) OptionRow("Subtitles", { page = Page.SUBTITLES }, firstMod(), subtitle = full.subtitle?.label ?: "Off")
-                        }
+                        // Playing from the start, audio and subtitles have their own icons on the film page.
                         val media = full?.item?.media.orEmpty()
-                        if (media.size > 1) OptionRow("Version", { page = Page.VERSION }, firstMod(), subtitle = full?.media?.label)
+                        if (media.size > 1) OptionRow(
+                            "Version", { page = Page.VERSION }, firstMod(),
+                            subtitle = "${full?.mediaIndex?.plus(1)} of ${media.size}" + if (full?.mediaIndex == full?.bestMediaIndex) " · best quality" else "",
+                        )
                         full?.media?.takeIf { it.parts.size > 1 }?.let { m ->
                             OptionRow("File", { page = Page.PART }, firstMod(), subtitle = "Split into ${m.parts.size} files: part ${full.partIndex + 1}")
                         }
@@ -189,9 +181,31 @@ fun FilmDetailsPanel(vm: AppViewModel, item: PlexItem, start: FilmPanelStart = F
                             )
                         }
                     }
-                    Page.VERSION -> full?.item?.media?.forEachIndexed { i, m ->
-                        val sel = i == full.mediaIndex
-                        OptionRow(m.label, { vm.plex.chooseVersion(rk, i); page = Page.MAIN }, firstMod(sel), selected = sel, subtitle = m.parts.firstOrNull()?.fileName)
+                    Page.VERSION -> if (full == null) {
+                        // Something focusable while the versions load, so the remote stays in the panel.
+                        OptionRow(
+                            if (st?.error != null) "Could not load the versions" else "Loading the versions…", { up() }, firstMod(),
+                            subtitle = st?.error,
+                        )
+                    } else {
+                        Text("The best quality is chosen for you; pick another to watch it instead.", fontSize = 12.sp, color = Palette.Muted)
+                        val best = full.bestMediaIndex
+                        full.item?.media?.forEachIndexed { i, m ->
+                            val sel = i == full.mediaIndex
+                            // The picture and sound as on the film page, then the file's own facts.
+                            val title = techLine(full.copy(mediaIndex = i, partIndex = 0), m).ifEmpty { m.label }
+                            OptionRow(
+                                title, { vm.plex.chooseVersion(rk, i); chosen() }, firstMod(sel), selected = sel,
+                                subtitle = listOfNotNull(
+                                    "Best quality".takeIf { i == best },
+                                    m.editionTitle.takeIf { it.isNotEmpty() },
+                                    m.container.uppercase().takeIf { it.isNotEmpty() },
+                                    m.totalSize?.let { formatBytes(it) },
+                                    m.bitrateKbps?.let { "%.1f Mb/s".format(it / 1000.0) },
+                                    if (m.parts.size > 1) "${m.parts.size} files" else null,
+                                ).joinToString("  ·  ") + (m.parts.firstOrNull()?.fileName?.let { "\n$it" } ?: ""),
+                            )
+                        }
                     }
                     Page.PART -> {
                         full?.media?.parts?.forEachIndexed { i, p ->

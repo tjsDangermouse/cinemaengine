@@ -64,15 +64,22 @@ import dev.cinemaengine.ui.AppViewModel
 import dev.cinemaengine.ui.CinemaIcons
 import dev.cinemaengine.ui.FocusButton
 import dev.cinemaengine.ui.InitialFocus
+import dev.cinemaengine.ui.LoadingRing
 import dev.cinemaengine.ui.Palette
 import dev.cinemaengine.ui.PillButton
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private const val OVERLAY_MS = 6000L
+/** Longest the start stays covered by the loading ring before the player shows what it is waiting for. */
+private const val START_COVER_MS = 30_000L
 
 /** The panel open over the film, if any. */
-private enum class PlayerPanel { INFO, AUDIO, SUBTITLES }
+private enum class PlayerPanel {
+    INFO, AUDIO, SUBTITLES, VERSIONS;
+    /** A list to choose from: the controls stay up beside it (Info is read over the film instead). */
+    val choice: Boolean get() = this != INFO
+}
 
 /**
  * Full-screen playback. A key press shows a minimal overlay (title, progress, transport); Info
@@ -102,11 +109,28 @@ fun PlayerScreen(vm: AppViewModel) {
     val paused = status.state == AudioEngine.State.PAUSED
     // Back hides the controls, even while paused; any other key brings them back.
     var dismissed by remember { mutableStateOf(false) }
-    val overlay = failure != null || (!dismissed && (now - lastKeyMs < OVERLAY_MS || status.state != AudioEngine.State.PLAYING || phase != null))
+    // The start is covered (black, the gold ring, no text) until the first picture is up and the
+    // sound has started, or something fails. It lifts after START_COVER_MS anyway, so a start
+    // that hangs shows what it is waiting for. Seeks and buffering later show their usual text.
+    val openedAtMs = remember { System.currentTimeMillis() }
+    var started by remember { mutableStateOf(false) }
+    val hasVideo = session?.info?.video?.isNotEmpty() == true
+    val firstPicture = !hasVideo || (video?.framesRendered ?: 0) > 0
+    val ready = failure != null || now - openedAtMs > START_COVER_MS ||
+        (firstPicture && phase == null && status.state == AudioEngine.State.PLAYING)
+    LaunchedEffect(ready) {
+        if (ready && !started) {
+            started = true
+            // The film comes up on its own; a key brings up the controls.
+            if (failure == null) lastKeyMs = 0
+        }
+    }
+    val overlay = started && (failure != null || (!dismissed && (now - lastKeyMs < OVERLAY_MS || status.state != AudioEngine.State.PLAYING || phase != null)))
     val playPause = remember { FocusRequester() }
     val audioButton = remember { FocusRequester() }
     val subtitleButton = remember { FocusRequester() }
     val infoButton = remember { FocusRequester() }
+    val versionButton = remember { FocusRequester() }
     val timeline = remember { FocusRequester() }
     // Left/Right with the controls hidden open them on the timeline, already scrubbing (as Plex does).
     var openOnTimeline by remember { mutableStateOf(false) }
@@ -162,6 +186,7 @@ fun PlayerScreen(vm: AppViewModel) {
                 when (from) {
                     PlayerPanel.INFO -> infoButton
                     PlayerPanel.SUBTITLES -> subtitleButton
+                    PlayerPanel.VERSIONS -> versionButton
                     else -> audioButton
                 }.requestFocus()
             }
@@ -182,7 +207,7 @@ fun PlayerScreen(vm: AppViewModel) {
     val root = remember { FocusRequester() }
     LaunchedEffect(overlay, panel) {
         if (!overlay) openOnTimeline = false
-        if (!overlay && panel != PlayerPanel.AUDIO && panel != PlayerPanel.SUBTITLES) {
+        if (!overlay && panel?.choice != true) {
             androidx.compose.runtime.withFrameNanos { }
             runCatching { root.requestFocus() }
         }
@@ -250,7 +275,7 @@ fun PlayerScreen(vm: AppViewModel) {
 
         SubtitleOverlay(
             vm, cfg?.width ?: 0, cfg?.height ?: 0, aspect,
-            controlsShowing = overlay || panel == PlayerPanel.AUDIO || panel == PlayerPanel.SUBTITLES,
+            controlsShowing = overlay || panel?.choice == true,
         )
 
         // What the player is waiting for, in the middle of the screen.
@@ -260,7 +285,9 @@ fun PlayerScreen(vm: AppViewModel) {
             AudioEngine.State.STARTING, AudioEngine.State.IDLE -> if (failure == null) "Starting…" else null
             else -> null
         }
-        if (waiting != null && failure == null) {
+        if (!started) {
+            Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) { LoadingRing() }
+        } else if (waiting != null && failure == null) {
             Text(
                 waiting, fontSize = 18.sp, color = Palette.Text,
                 modifier = Modifier.align(Alignment.Center)
@@ -269,9 +296,9 @@ fun PlayerScreen(vm: AppViewModel) {
         }
 
         // The Info panel stays up while the controls hide again, so it can be read over the film.
-        if (overlay || panel == PlayerPanel.AUDIO || panel == PlayerPanel.SUBTITLES) {
+        if (overlay || panel?.choice == true) {
             TransportOverlay(
-                vm, failure, paused, playPause, audioButton, subtitleButton, infoButton, showTitle = panel != PlayerPanel.INFO,
+                vm, failure, paused, playPause, audioButton, subtitleButton, infoButton, versionButton, showTitle = panel != PlayerPanel.INFO,
                 timeline = TimelineState(timeline, shownUs, posUs, durUs, scrubUs, ::scrubMove, ::scrubCommit),
                 onPanel = { if (panel == it) closePanel() else panel = it }, modifier = Modifier.align(Alignment.BottomStart),
             )
@@ -280,6 +307,7 @@ fun PlayerScreen(vm: AppViewModel) {
             PlayerPanel.INFO -> InfoPanel(vm, Modifier.align(Alignment.TopEnd))
             PlayerPanel.AUDIO -> AudioPanel(vm, onDone = { closePanel() }, Modifier.align(Alignment.TopEnd))
             PlayerPanel.SUBTITLES -> SubtitlePanel(vm, onDone = { closePanel() }, Modifier.align(Alignment.TopEnd))
+            PlayerPanel.VERSIONS -> VersionPanel(vm, onDone = { closePanel() }, Modifier.align(Alignment.TopEnd))
             null -> Unit
         }
     }
@@ -294,6 +322,7 @@ private fun TransportOverlay(
     audioButton: FocusRequester,
     subtitleButton: FocusRequester,
     infoButton: FocusRequester,
+    versionButton: FocusRequester,
     showTitle: Boolean,
     timeline: TimelineState,
     onPanel: (PlayerPanel) -> Unit,
@@ -352,9 +381,15 @@ private fun TransportOverlay(
             if (chapters.isNotEmpty()) PillButton("", { vm.nextChapter() }, icon = CinemaIcons.SkipNext)
             Spacer(Modifier.width(24.dp))
             Spacer(Modifier.weight(1f))
-            PillButton("Audio", { onPanel(PlayerPanel.AUDIO) }, Modifier.focusRequester(audioButton), icon = CinemaIcons.Audio)
-            PillButton("Subtitles", { onPanel(PlayerPanel.SUBTITLES) }, Modifier.focusRequester(subtitleButton), icon = CinemaIcons.Subtitles)
-            PillButton("Info", { onPanel(PlayerPanel.INFO) }, Modifier.focusRequester(infoButton), icon = CinemaIcons.Info)
+            // The same small icons as the film page. Version only for a Plex film with several files.
+            val plexKey by vm.plexPlayingKey.collectAsState()
+            val details by vm.plex.details.collectAsState()
+            if ((plexKey?.let { details[it] }?.item?.media?.size ?: 0) > 1) {
+                PillButton("", { onPanel(PlayerPanel.VERSIONS) }, Modifier.focusRequester(versionButton), icon = CinemaIcons.Versions, compact = true, description = "Version")
+            }
+            PillButton("", { onPanel(PlayerPanel.AUDIO) }, Modifier.focusRequester(audioButton), icon = CinemaIcons.Audio, compact = true, description = "Audio")
+            PillButton("", { onPanel(PlayerPanel.SUBTITLES) }, Modifier.focusRequester(subtitleButton), icon = CinemaIcons.Subtitles, compact = true, description = "Subtitles")
+            PillButton("", { onPanel(PlayerPanel.INFO) }, Modifier.focusRequester(infoButton), icon = CinemaIcons.Info, compact = true, description = "Info")
         }
         Text(
             "Timeline: Left / Right to move (hold to go faster), OK to jump there, Back to cancel.",
@@ -605,6 +640,44 @@ private fun AudioPanel(vm: AppViewModel, onDone: () -> Unit, modifier: Modifier)
             FocusButton("−10 ms", { vm.adjustAudioDelay(-10) }, if (!taken) Modifier.focusRequester(first).also { taken = true } else Modifier)
             FocusButton("+10 ms", { vm.adjustAudioDelay(10) })
             if (delayMs != 0) FocusButton("Reset", { vm.adjustAudioDelay(-delayMs) })
+        }
+    }
+}
+
+/**
+ * The film's versions (several files for the same Plex title): the one playing is ticked, the best
+ * quality labelled. Another one opens at the same time in the film, in the same languages.
+ */
+@Composable
+private fun VersionPanel(vm: AppViewModel, onDone: () -> Unit, modifier: Modifier) {
+    val key by vm.plexPlayingKey.collectAsState()
+    val details by vm.plex.details.collectAsState()
+    val st = key?.let { details[it] }?.takeIf { it.full }
+    val first = remember { FocusRequester() }
+    InitialFocus(first, Unit)
+    SidePanel("Version", modifier.focusProperties { exit = { FocusRequester.Cancel } }.focusGroup()) {
+        val media = st?.item?.media.orEmpty()
+        if (st == null || media.size < 2) {
+            FocusButton("Only one version", onDone, Modifier.fillMaxWidth().focusRequester(first))
+            return@SidePanel
+        }
+        InfoNote("Another version carries on from the same time.", Palette.Muted)
+        val best = st.bestMediaIndex
+        media.forEachIndexed { i, m ->
+            val sel = i == st.mediaIndex
+            FocusButton(
+                techLine(st.copy(mediaIndex = i, partIndex = 0), m).ifEmpty { m.label },
+                { if (sel) onDone() else vm.switchPlexVersion(i) },
+                Modifier.fillMaxWidth().padding(vertical = 3.dp).then(if (sel) Modifier.focusRequester(first) else Modifier),
+                selected = sel,
+                subtitle = listOfNotNull(
+                    "Best quality".takeIf { i == best },
+                    m.editionTitle.takeIf { it.isNotEmpty() },
+                    m.container.uppercase().takeIf { it.isNotEmpty() },
+                    m.totalSize?.let { dev.cinemaengine.provider.plex.formatBytes(it) },
+                    m.bitrateKbps?.let { "%.1f Mb/s".format(it / 1000.0) },
+                ).joinToString("  ·  "),
+            )
         }
     }
 }

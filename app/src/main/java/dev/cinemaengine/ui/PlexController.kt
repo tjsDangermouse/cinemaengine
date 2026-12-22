@@ -21,6 +21,7 @@ import dev.cinemaengine.provider.plex.PlexSection
 import dev.cinemaengine.provider.plex.PlexServer
 import dev.cinemaengine.provider.plex.PlexServerRecord
 import dev.cinemaengine.provider.plex.PlexStream
+import dev.cinemaengine.provider.plex.PlexVersions
 import dev.cinemaengine.provider.plex.PlexTv
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -499,7 +500,11 @@ class PlexController(private val app: Application, private val scope: CoroutineS
         val notice: String? = null,
         /** Full metadata (streams included) has been loaded; list entries alone don't carry streams. */
         val full: Boolean = false,
+        /** The user picked [mediaIndex] by hand; otherwise it follows [PlexVersions.best]. */
+        val versionChosen: Boolean = false,
     ) {
+        /** Index of the best-quality version (see [PlexVersions]). */
+        val bestMediaIndex: Int get() = PlexVersions.best(item?.media.orEmpty())
         val media: PlexMedia? get() = item?.media?.getOrNull(mediaIndex)
         val part: PlexPart? get() = media?.parts?.getOrNull(partIndex)
         val audio: PlexStream? get() = part?.audio?.let { a -> a.firstOrNull { it.selected } ?: a.firstOrNull { it.default } ?: a.firstOrNull() }
@@ -523,13 +528,7 @@ class PlexController(private val app: Application, private val scope: CoroutineS
         scope.launch(Dispatchers.IO) {
             try {
                 val item = server.metadata(ratingKey)
-                updateDetail(ratingKey) { st ->
-                    st.copy(
-                        item = item, loading = false, full = true,
-                        mediaIndex = st.mediaIndex.coerceIn(0, (item.media.size - 1).coerceAtLeast(0)),
-                        partIndex = 0,
-                    )
-                }
+                updateDetail(ratingKey) { withFull(it, item) }
             } catch (e: Exception) {
                 DiagnosticsLog.e("plex", "Metadata failed: ${message(e)}", mapOf("ratingKey" to ratingKey))
                 updateDetail(ratingKey) { it.copy(loading = false, error = message(e)) }
@@ -560,7 +559,7 @@ class PlexController(private val app: Application, private val scope: CoroutineS
         scope.launch(Dispatchers.IO) {
             try {
                 val full = server.metadata(rk)
-                updateDetail(rk) { it.copy(item = full, loading = false, full = true, notice = null) }
+                updateDetail(rk) { withFull(it, full).copy(notice = null) }
                 onMain { play(rk, fromStart = fromStart) }
             } catch (e: Exception) {
                 DiagnosticsLog.e("plex", "Metadata failed: ${message(e)}", mapOf("ratingKey" to rk))
@@ -569,7 +568,29 @@ class PlexController(private val app: Application, private val scope: CoroutineS
         }
     }
 
-    fun chooseVersion(rk: String, index: Int) = updateDetail(rk) { it.copy(mediaIndex = index, partIndex = 0, notice = null) }
+    fun chooseVersion(rk: String, index: Int) = updateDetail(rk) { it.copy(mediaIndex = index, partIndex = 0, notice = null, versionChosen = true) }
+
+    /**
+     * [st] with the item's full metadata: a version picked by hand stays (if it still exists),
+     * otherwise the best-quality one is chosen. The part goes back to the first only when the version changes.
+     */
+    private fun withFull(st: DetailState, item: PlexItem): DetailState {
+        val keep = st.versionChosen && st.mediaIndex in item.media.indices
+        val index = if (keep) st.mediaIndex else PlexVersions.best(item.media)
+        if (item.media.size > 1 && !keep && (!st.full || index != st.mediaIndex)) {
+            DiagnosticsLog.i(
+                "plex", "Best version chosen", mapOf(
+                    "ratingKey" to item.ratingKey, "versions" to item.media.size, "chosen" to index + 1,
+                    "label" to item.media[index].label,
+                ),
+            )
+        }
+        return st.copy(
+            item = item, loading = false, full = true, mediaIndex = index,
+            partIndex = if (index == st.mediaIndex) st.partIndex.coerceIn(0, (item.media[index].parts.size - 1).coerceAtLeast(0)) else 0,
+            versionChosen = keep,
+        )
+    }
     fun choosePart(rk: String, index: Int) = updateDetail(rk) { it.copy(partIndex = index, notice = null) }
 
     /** Saves the audio track on the server (so other Plex apps use it too) and uses it here. */
@@ -621,8 +642,18 @@ class PlexController(private val app: Application, private val scope: CoroutineS
         }
     }
 
-    /** Opens the chosen version for playback ([fromStart] ignores the resume point) or analysis. */
-    fun play(rk: String, fromStart: Boolean, analyse: Boolean = false) {
+    /**
+     * The tracks playing when the Player switches version, so the new file carries on in the same
+     * languages: [audioLanguage] and [subtitleLanguage] are ISO codes as the file or Plex give them
+     * (empty = unknown); [subtitlesOn] false keeps the subtitles off.
+     */
+    data class KeepTracks(val audioLanguage: String, val subtitlesOn: Boolean, val subtitleLanguage: String)
+
+    /**
+     * Opens the chosen version for playback ([fromStart] ignores the resume point; [startMs], when
+     * given, is where to start instead) or analysis. [keep] carries the languages over (see [KeepTracks]).
+     */
+    fun play(rk: String, fromStart: Boolean, analyse: Boolean = false, startMs: Long? = null, keep: KeepTracks? = null) {
         val server = _server.value ?: return
         val st = _details.value[rk] ?: return
         val item = st.item ?: return
@@ -635,11 +666,23 @@ class PlexController(private val app: Application, private val scope: CoroutineS
         when (val r = server.resolve(item, media, part)) {
             is Resolution.Rejected -> updateDetail(rk) { it.copy(notice = "Not playable: ${r.reason}") }
             is Resolution.Ok -> {
-                val start = if (fromStart || analyse || st.media?.parts?.size?.let { it > 1 } == true) 0L else item.viewOffsetMs ?: 0L
+                val start = if (fromStart || analyse || st.media?.parts?.size?.let { it > 1 } == true) 0L else startMs ?: item.viewOffsetMs ?: 0L
                 updateDetail(rk) { it.copy(notice = null) }
-                host.play(PlayRequest(server, item, media, part, r.media, st.audio, start, analyse, st.subtitle))
+                val audio = keep?.let { k -> sameLanguage(part.audio, k.audioLanguage)?.let { a -> a.firstOrNull { it.selected } ?: a.first() } } ?: st.audio
+                val subtitle = when {
+                    keep == null -> st.subtitle
+                    !keep.subtitlesOn -> null
+                    else -> sameLanguage(part.subtitles, keep.subtitleLanguage)?.let { t -> t.firstOrNull { !it.forced } ?: t.first() } ?: st.subtitle
+                }
+                host.play(PlayRequest(server, item, media, part, r.media, audio, start, analyse, subtitle))
             }
         }
+    }
+
+    /** The streams in [language] (ISO 639-2 as Plex gives it), or null when there are none or it is unknown. */
+    private fun sameLanguage(streams: List<PlexStream>, language: String): List<PlexStream>? {
+        val l = language.lowercase().takeIf { it.isNotEmpty() && it != "und" } ?: return null
+        return streams.filter { it.languageCode.lowercase() == l }.takeIf { it.isNotEmpty() }
     }
 
     // ------------------------------------------------------------------ search

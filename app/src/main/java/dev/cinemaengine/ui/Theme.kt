@@ -12,8 +12,10 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
@@ -264,5 +266,31 @@ fun InitialFocus(requester: androidx.compose.ui.focus.FocusRequester, vararg key
             }
             kotlinx.coroutines.delay(50)
         }
+    }
+}
+
+/**
+ * The loading ring: a gold arc (the logo's "Engine" gold) turning round a faint track, no text.
+ * Shown on black while a film opens and until its first picture.
+ */
+@Composable
+fun LoadingRing(modifier: Modifier = Modifier) {
+    val turn by androidx.compose.animation.core.rememberInfiniteTransition(label = "loading").animateFloat(
+        initialValue = 0f, targetValue = 360f, label = "turn",
+        animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+            androidx.compose.animation.core.tween(1000, easing = androidx.compose.animation.core.LinearEasing),
+        ),
+    )
+    androidx.compose.foundation.Canvas(modifier.size(56.dp)) {
+        val stroke = 5.dp.toPx()
+        val inset = stroke / 2
+        val arc = androidx.compose.ui.geometry.Size(size.width - stroke, size.height - stroke)
+        val topLeft = androidx.compose.ui.geometry.Offset(inset, inset)
+        val track = androidx.compose.ui.graphics.drawscope.Stroke(stroke)
+        drawArc(Palette.Accent.copy(alpha = 0.18f), 0f, 360f, useCenter = false, topLeft = topLeft, size = arc, style = track)
+        drawArc(
+            Palette.Accent, turn - 90f, 100f, useCenter = false, topLeft = topLeft, size = arc,
+            style = androidx.compose.ui.graphics.drawscope.Stroke(stroke, cap = androidx.compose.ui.graphics.StrokeCap.Round),
+        )
     }
 }

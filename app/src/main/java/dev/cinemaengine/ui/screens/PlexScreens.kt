@@ -43,6 +43,10 @@ import dev.cinemaengine.provider.plex.PlexServerRecord
 import dev.cinemaengine.provider.plex.PlexTv
 import dev.cinemaengine.provider.plex.formatBytes
 import dev.cinemaengine.ui.AppViewModel
+import dev.cinemaengine.ui.CinemaIcons
+import dev.cinemaengine.ui.PillButton
+import dev.cinemaengine.ui.NavTab
+import dev.cinemaengine.ui.TopNav
 import dev.cinemaengine.ui.FocusButton
 import dev.cinemaengine.ui.InitialFocus
 import dev.cinemaengine.ui.KeyValue
@@ -177,23 +181,29 @@ fun PlexBrowseScreen(vm: AppViewModel, screen: Screen.PlexBrowse) {
     InitialFocus(focus, screen.path, st.items.isNotEmpty(), st.error != null)
     val now = rememberNow(st.loading)
     val wide = st.items.isNotEmpty() && st.items.all { it.type == "episode" }
-    Column(Modifier.fillMaxSize().padding(start = if (screen.sectionKey != null) ContentStart else 48.dp, end = 48.dp, top = 28.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            ScreenTitle(
-                screen.title,
-                listOfNotNull(
-                    if (st.total != null) "${st.items.size} of ${st.total}" else "${st.items.size}",
-                    server?.name,
-                ).joinToString("  ·  "),
-            )
-        }
-        screen.sectionKey?.let { key ->
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(bottom = 6.dp)) {
-                val allPath = "/library/sections/$key/all"
-                val colPath = "/library/sections/$key/collections"
-                FocusButton("All titles", { if (screen.path != allPath) vm.plex.openBrowse(allPath, screen.title, key, replace = true) }, selected = screen.path == allPath)
-                FocusButton("Collections", { if (screen.path != colPath) vm.plex.openBrowse(colPath, screen.title, key, replace = true) }, selected = screen.path == colPath)
+    val home by vm.plex.home.collectAsState()
+    val root = screen.sectionKey != null
+    Column(Modifier.fillMaxSize()) {
+        if (root) TopNav(vm, if (screen.path.endsWith("/collections")) NavTab.COLLECTIONS else NavTab.LIBRARY)
+        Column(Modifier.fillMaxSize().padding(start = if (root) ContentStart else 48.dp, end = 40.dp, top = if (root) 18.dp else 28.dp)) {
+        if (root) {
+            val collections = screen.path.endsWith("/collections")
+            Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(bottom = 10.dp)) {
+                Column(Modifier.padding(end = 16.dp)) {
+                    Text(if (collections) "Collections" else screen.title, fontSize = 30.sp, fontWeight = FontWeight.Bold, color = Palette.Text)
+                    Text(
+                        listOfNotNull(if (st.total != null) "${st.total} ${if (collections) "collections" else "titles"}" else null, if (collections) screen.title else null).joinToString("  ·  "),
+                        fontSize = 13.sp, color = Palette.Muted,
+                    )
+                }
+                // One chip per film or TV library, then Search.
+                home.sections.filter { it.supported }.takeIf { it.size > 1 }?.forEach { sec ->
+                    PillButton(sec.title, { if (sec.key != screen.sectionKey) vm.plex.openLibrary(sec, collections) }, selected = sec.key == screen.sectionKey)
+                }
+                PillButton("Search", { vm.navigate(Screen.PlexSearch) }, icon = CinemaIcons.Search)
             }
+        } else {
+            ScreenTitle(screen.title, listOfNotNull(if (st.total != null) "${st.items.size} of ${st.total}" else "${st.items.size}", server?.name).joinToString("  ·  "))
         }
         LazyVerticalGrid(
             columns = GridCells.Adaptive(if (wide) 266.dp else 166.dp),
@@ -226,6 +236,7 @@ fun PlexBrowseScreen(vm: AppViewModel, screen: Screen.PlexBrowse) {
                 }
             }
         }
+    }
     }
 }
 

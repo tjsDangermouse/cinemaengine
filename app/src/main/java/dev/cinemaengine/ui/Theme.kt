@@ -52,7 +52,20 @@ object Palette {
     val Warn = Color(0xFFE8C15A)
     val Bad = Color(0xFFE5735C)
     val Selected = Color(0xFF3A2E1E)
+    /** Action buttons on the home cinema screens: unfocused and focused fill. */
+    val Key = Color(0xE61D1E21)
+    val KeyFocused = Color(0xF214140F)
+    /** The gold-beige of technical lines under titles (4K UHD · Dolby Vision · Dolby Atmos). */
+    val TechLine = Color(0xFFD2BC8E)
 }
+
+/** Poppins (SIL Open Font License, docs/licenses/Poppins-OFL.txt): the app's one typeface. */
+val Poppins = FontFamily(
+    androidx.compose.ui.text.font.Font(dev.cinemaengine.R.font.poppins_regular, FontWeight.Normal),
+    androidx.compose.ui.text.font.Font(dev.cinemaengine.R.font.poppins_medium, FontWeight.Medium),
+    androidx.compose.ui.text.font.Font(dev.cinemaengine.R.font.poppins_semibold, FontWeight.SemiBold),
+    androidx.compose.ui.text.font.Font(dev.cinemaengine.R.font.poppins_bold, FontWeight.Bold),
+)
 
 @Composable
 fun CinemaTheme(content: @Composable () -> Unit) {
@@ -67,7 +80,11 @@ fun CinemaTheme(content: @Composable () -> Unit) {
             error = Palette.Bad,
         ),
     ) {
-        Box(Modifier.fillMaxSize().background(Palette.Background)) { content() }
+        androidx.compose.runtime.CompositionLocalProvider(
+            androidx.tv.material3.LocalTextStyle provides androidx.tv.material3.LocalTextStyle.current.copy(fontFamily = Poppins),
+        ) {
+            Box(Modifier.fillMaxSize().background(Palette.Background)) { content() }
+        }
     }
 }
 

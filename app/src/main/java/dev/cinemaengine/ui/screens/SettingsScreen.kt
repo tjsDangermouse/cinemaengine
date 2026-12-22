@@ -31,6 +31,8 @@ import dev.cinemaengine.BuildConfig
 import dev.cinemaengine.engine.diagnostics.Redact
 import dev.cinemaengine.provider.plex.PlexTv
 import dev.cinemaengine.ui.AppViewModel
+import dev.cinemaengine.ui.NavTab
+import dev.cinemaengine.ui.TopNav
 import dev.cinemaengine.ui.FocusButton
 import dev.cinemaengine.ui.InitialFocus
 import dev.cinemaengine.ui.Note
@@ -73,12 +75,14 @@ fun SettingsScreen(vm: AppViewModel) {
     var group by remember { mutableStateOf(SettingsGroup.PLEX) }
     fun Modifier.group(g: SettingsGroup) = onFocusChanged { if (it.hasFocus) group = g }
 
-    Row(Modifier.fillMaxSize().padding(start = ContentStart, end = 56.dp, top = 40.dp), horizontalArrangement = Arrangement.spacedBy(56.dp)) {
+    Column(Modifier.fillMaxSize()) {
+    TopNav(vm, NavTab.SETTINGS)
+    Row(Modifier.fillMaxSize().padding(start = ContentStart, end = 56.dp, top = 18.dp), horizontalArrangement = Arrangement.spacedBy(56.dp)) {
         Column(
             Modifier.width(460.dp).verticalScroll(rememberScrollState()).padding(bottom = 40.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text("Settings", fontSize = 34.sp, fontWeight = FontWeight.Light, color = Palette.Text, modifier = Modifier.padding(bottom = 12.dp))
+            Text("Settings", fontSize = 30.sp, fontWeight = FontWeight.Bold, color = Palette.Text, modifier = Modifier.padding(bottom = 4.dp))
 
             SettingsHeading("Plex")
             Column(Modifier.group(SettingsGroup.PLEX), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -134,7 +138,7 @@ fun SettingsScreen(vm: AppViewModel) {
             FocusButton("CinemaEngine ${BuildConfig.VERSION_NAME}", { group = SettingsGroup.ABOUT }, Modifier.fillMaxWidth().group(SettingsGroup.ABOUT))
         }
 
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(top = 64.dp, bottom = 40.dp)) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(top = 52.dp, bottom = 40.dp)) {
             MessagePanel(vm)
             OpenStatusPanel(vm)
             when (group) {
@@ -162,6 +166,7 @@ fun SettingsScreen(vm: AppViewModel) {
                 }
             }
         }
+    }
     }
 }
 

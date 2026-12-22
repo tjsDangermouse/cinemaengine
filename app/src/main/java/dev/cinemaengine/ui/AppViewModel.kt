@@ -286,7 +286,34 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * A top-level destination (the navigation rail): the back stack is reset so Back from any of
+     * A tab of the top navigation. Library and Collections open the film library first (or the
+     * first supported one); the library screen switches between libraries.
+     */
+    fun openTab(tab: NavTab) {
+        val sections = plex.home.value.sections.filter { it.supported }
+        val first = sections.firstOrNull { it.type == "movie" } ?: sections.firstOrNull()
+        when (tab) {
+            NavTab.HOME -> goTo(Screen.Home)
+            NavTab.SETTINGS -> goTo(Screen.Settings)
+            NavTab.LIBRARY -> if (navTab(_screen.value) != NavTab.LIBRARY) first?.let { plex.openLibrary(it) }
+            NavTab.COLLECTIONS -> if (navTab(_screen.value) != NavTab.COLLECTIONS) first?.let { plex.openLibrary(it, collections = true) }
+        }
+    }
+
+    /** The tab a top-level screen belongs to; null for the screens below them. */
+    fun navTab(s: Screen): NavTab? = when (s) {
+        Screen.Home -> NavTab.HOME
+        Screen.Settings -> NavTab.SETTINGS
+        is Screen.PlexBrowse -> when {
+            s.sectionKey == null -> null
+            s.path.endsWith("/collections") -> NavTab.COLLECTIONS
+            else -> NavTab.LIBRARY
+        }
+        else -> null
+    }
+
+    /**
+     * A top-level destination (a tab): the back stack is reset so Back from any of
      * them returns to Home, and Back on Home leaves the app.
      */
     fun goTo(s: Screen) {

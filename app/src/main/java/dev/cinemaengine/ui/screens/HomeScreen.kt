@@ -1,6 +1,6 @@
 package dev.cinemaengine.ui.screens
 
-import androidx.compose.foundation.Image
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,40 +16,41 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
 import dev.cinemaengine.provider.plex.PlexItem
+import dev.cinemaengine.provider.plex.PlexMedia
 import dev.cinemaengine.provider.plex.PlexServer
+import dev.cinemaengine.provider.plex.PlexStream
+import dev.cinemaengine.provider.plex.PlexStreamMap
 import dev.cinemaengine.ui.AppViewModel
-import dev.cinemaengine.ui.ArtworkCard
-import dev.cinemaengine.ui.BadgeRow
 import dev.cinemaengine.ui.CinemaIcons
 import dev.cinemaengine.ui.HeroBackdrop
 import dev.cinemaengine.ui.InitialFocus
+import dev.cinemaengine.ui.NavTab
 import dev.cinemaengine.ui.Palette
 import dev.cinemaengine.ui.PillButton
 import dev.cinemaengine.ui.PlexController
-import dev.cinemaengine.ui.Rail
-import dev.cinemaengine.ui.RowHeading
-import dev.cinemaengine.ui.Screen
-import dev.cinemaengine.ui.itemMetaLine
-import dev.cinemaengine.ui.mediaBadges
+import dev.cinemaengine.ui.ScreenStart
+import dev.cinemaengine.ui.StillCard
+import dev.cinemaengine.ui.TopNav
+import dev.cinemaengine.ui.shortDuration
+import kotlinx.coroutines.delay
 
-/** Left edge of the content on rail screens: clear of the collapsed rail. */
-val ContentStart = Rail.CollapsedWidth + 36.dp
+/** Left edge of the content on the top-level screens. */
+val ContentStart = ScreenStart
 
 /** The app's root: the connected server's home, or the way to connect one. */
 @Composable
@@ -59,91 +60,190 @@ fun HomeScreen(vm: AppViewModel) {
     if (srv == null) WelcomeHome(vm) else ServerHome(vm, srv)
 }
 
+/**
+ * The server's home: the featured film (the focused card's, or the first one) with Watch film and
+ * Details, then Continue watching and the Recently added rows. The backdrop follows the focus.
+ */
 @Composable
 private fun ServerHome(vm: AppViewModel, server: PlexServer) {
     val home by vm.plex.home.collectAsState()
-    val now = rememberNow(home.loading)
+    val details by vm.plex.details.collectAsState()
+    val opening by vm.opening.collectAsState()
+    val openFailure by vm.openFailure.collectAsState()
+    val now = rememberNow(home.loading || opening != null)
     val rows = listOfNotNull(
         home.continueWatching.takeIf { it.isNotEmpty() }?.let { Triple("Continue watching", it, true) },
         home.recentlyAdded.filter { it.type != "episode" }.takeIf { it.isNotEmpty() }?.let { Triple("Recently added", it, false) },
-        home.recentlyAdded.filter { it.type == "episode" }.takeIf { it.isNotEmpty() }?.let { Triple("New episodes", it, true) },
+        home.recentlyAdded.filter { it.type == "episode" }.takeIf { it.isNotEmpty() }?.let { Triple("New episodes", it, false) },
     )
     var focused by remember(server.machineId) { mutableStateOf<PlexItem?>(null) }
     val hero = focused ?: rows.firstOrNull()?.second?.firstOrNull()
-    val first = remember { FocusRequester() }
-    InitialFocus(first, server.machineId, rows.isNotEmpty(), home.error != null)
+    val heroDetail = hero?.let { details[it.ratingKey] }
+    // The badges need the file's streams, which lists don't carry: fetch them once the focus rests.
+    LaunchedEffect(hero?.ratingKey) {
+        val h = hero ?: return@LaunchedEffect
+        delay(350)
+        vm.plex.prefetchDetail(h)
+    }
+    val watch = remember { FocusRequester() }
+    InitialFocus(watch, server.machineId, hero != null, home.error != null)
 
     Box(Modifier.fillMaxSize()) {
-        HeroBackdrop(server, hero?.backdropPath, Modifier.fillMaxWidth().height(420.dp))
-        Column(Modifier.padding(start = ContentStart, top = 44.dp).width(600.dp)) {
-            when {
-                hero != null -> HeroText(hero)
-                home.loading -> {
-                    Text(server.name, fontSize = 40.sp, fontWeight = FontWeight.Light, color = Palette.Text)
-                    Text("Loading the libraries…  %.0f s".format((now - home.loadingSinceMs) / 1000.0), fontSize = 15.sp, color = Palette.Muted)
-                }
-                home.error != null -> {
-                    Text(server.name, fontSize = 40.sp, fontWeight = FontWeight.Light, color = Palette.Text)
-                    Text(home.error!!, fontSize = 15.sp, color = Palette.Bad, modifier = Modifier.padding(top = 8.dp))
-                    Row(Modifier.padding(top = 20.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        PillButton("Retry", { vm.plex.loadHome() }, Modifier.focusRequester(first), primary = true)
-                        PillButton("Settings", { vm.goTo(Screen.Settings) })
+        HeroBackdrop(server, hero?.backdropPath, Modifier.fillMaxWidth().height(372.dp))
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 40.dp)) {
+            item { TopNav(vm, NavTab.HOME) }
+            item {
+                Column(Modifier.padding(start = ContentStart, top = 22.dp, end = 48.dp).width(520.dp)) {
+                    when {
+                        hero != null -> {
+                            Hero(hero, heroDetail)
+                            Row(Modifier.padding(top = 20.dp).focusGroup(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                                val resume = hero.viewOffsetMs?.takeIf { it > 0 }
+                                PillButton(
+                                    when {
+                                        opening != null -> "Opening…"
+                                        !hero.isPlayable -> "Open"
+                                        resume != null -> "Resume"
+                                        hero.type == "episode" -> "Watch episode"
+                                        else -> "Watch film"
+                                    },
+                                    { vm.plex.playFromHome(hero) }, Modifier.focusRequester(watch),
+                                    icon = CinemaIcons.Play, primary = true, enabled = opening == null,
+                                )
+                                PillButton("Details", { vm.plex.openItem(hero) })
+                            }
+                            HeroStatus(opening?.let { o -> "Opening the original file…  %.0f s".format((now - o.startedMs) / 1000.0) },
+                                openFailure?.let { "${it.category.label}: ${it.message}" } ?: heroDetail?.notice?.takeIf { it.startsWith("Not playable") || it.startsWith("Could not") || it.startsWith("Plex lists no") })
+                        }
+                        home.loading -> {
+                            Text(server.name, fontSize = 40.sp, fontWeight = FontWeight.Bold, color = Palette.Text)
+                            Text("Loading the libraries…  %.0f s".format((now - home.loadingSinceMs) / 1000.0), fontSize = 16.sp, color = Palette.Muted)
+                        }
+                        home.error != null -> {
+                            Text(server.name, fontSize = 40.sp, fontWeight = FontWeight.Bold, color = Palette.Text)
+                            Text(home.error!!, fontSize = 15.sp, color = Palette.Bad, modifier = Modifier.padding(top = 8.dp))
+                            Row(Modifier.padding(top = 20.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                                PillButton("Retry", { vm.plex.loadHome() }, Modifier.focusRequester(watch), primary = true)
+                                PillButton("Settings", { vm.goTo(dev.cinemaengine.ui.Screen.Settings) })
+                            }
+                        }
+                        else -> {
+                            Text(server.name, fontSize = 40.sp, fontWeight = FontWeight.Bold, color = Palette.Text)
+                            Text("Nothing to continue and nothing recently added.", fontSize = 16.sp, color = Palette.Muted)
+                        }
                     }
                 }
-                else -> {
-                    Text(server.name, fontSize = 40.sp, fontWeight = FontWeight.Light, color = Palette.Text)
-                    Text("Nothing to continue and nothing recently added.", fontSize = 15.sp, color = Palette.Muted)
-                }
             }
-        }
-        LazyColumn(
-            Modifier.fillMaxSize().padding(top = 262.dp),
-            contentPadding = PaddingValues(bottom = 48.dp),
-            verticalArrangement = Arrangement.spacedBy(22.dp),
-        ) {
-            rows.forEachIndexed { r, (title, items, wide) ->
+            rows.forEach { (title, items, progress) ->
                 item(key = title) {
-                    Column {
-                        RowHeading(title, Modifier.padding(start = ContentStart))
+                    Column(Modifier.padding(top = 26.dp)) {
+                        Text(
+                            title, fontSize = 19.sp, fontWeight = FontWeight.SemiBold, color = Palette.Text,
+                            modifier = Modifier.padding(start = ContentStart - 10.dp, bottom = 10.dp),
+                        )
                         LazyRow(
-                            contentPadding = PaddingValues(start = ContentStart, end = 48.dp, top = 4.dp, bottom = 8.dp),
-                            horizontalArrangement = Arrangement.spacedBy(16.dp),
+                            contentPadding = PaddingValues(start = ContentStart - 10.dp, end = 40.dp, top = 4.dp, bottom = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            itemsIndexed(items, key = { i, it -> "$i:${it.ratingKey}" }) { i, item ->
-                                ArtworkCard(
-                                    server, item, { vm.plex.openItem(item) },
-                                    modifier = if (r == 0 && i == 0) Modifier.focusRequester(first) else Modifier,
-                                    wide = wide,
-                                    onFocused = { focused = item },
-                                )
+                            itemsIndexed(items, key = { i, it -> "$i:${it.ratingKey}" }) { _, item ->
+                                StillCard(server, item, { vm.plex.openItem(item) }, showProgress = progress, onFocused = { focused = item })
                             }
                         }
                     }
                 }
             }
             if (home.rowProblems.isNotEmpty()) item {
-                Column(Modifier.padding(start = ContentStart)) { home.rowProblems.forEach { Text(it, fontSize = 13.sp, color = Palette.Warn) } }
+                Column(Modifier.padding(start = ContentStart, top = 16.dp)) { home.rowProblems.forEach { Text(it, fontSize = 13.sp, color = Palette.Warn) } }
             }
         }
     }
 }
 
 @Composable
-private fun HeroText(item: PlexItem) {
+private fun Hero(item: PlexItem, detail: PlexController.DetailState?) {
     if (item.type == "episode") {
-        Text(item.grandparentTitle, fontSize = 17.sp, color = Palette.Accent, maxLines = 1)
+        Text(item.grandparentTitle, fontSize = 17.sp, fontWeight = FontWeight.Medium, color = Palette.Accent, maxLines = 1)
     }
     Text(
-        item.title, fontSize = 40.sp, fontWeight = FontWeight.Light, color = Palette.Text,
-        maxLines = 1, overflow = TextOverflow.Ellipsis, lineHeight = 46.sp,
+        item.title, fontSize = 44.sp, lineHeight = 50.sp, fontWeight = FontWeight.Bold, color = Palette.Text,
+        maxLines = 2, overflow = TextOverflow.Ellipsis,
     )
-    Text(itemMetaLine(item), fontSize = 14.sp, color = Palette.Text.copy(alpha = 0.7f), modifier = Modifier.padding(top = 4.dp))
-    BadgeRow(mediaBadges(item.media.firstOrNull()), Modifier.padding(top = 10.dp))
+    val meta = listOfNotNull(
+        item.episodeCode,
+        item.year?.toString().takeIf { item.type != "episode" },
+        item.durationMs?.takeIf { it >= 60_000 }?.let { shortDuration(it) },
+        item.contentRating.takeIf { it.isNotEmpty() },
+    ).joinToString("  ·  ")
+    if (meta.isNotEmpty()) Text(meta, fontSize = 17.sp, color = Palette.Text, modifier = Modifier.padding(top = 2.dp))
+    val tech = techLine(detail?.takeIf { it.full }, item.media.firstOrNull())
+    if (tech.isNotEmpty()) Text(tech, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = Palette.TechLine, modifier = Modifier.padding(top = 4.dp))
     if (item.summary.isNotEmpty()) {
         Text(
-            item.summary, fontSize = 14.sp, lineHeight = 20.sp, color = Palette.Text.copy(alpha = 0.78f),
-            maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 12.dp),
+            item.summary, fontSize = 15.sp, lineHeight = 21.sp, color = Palette.Text.copy(alpha = 0.92f),
+            maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 8.dp),
         )
+    }
+}
+
+@Composable
+private fun HeroStatus(progress: String?, problem: String?) {
+    progress?.let { Text(it, fontSize = 14.sp, color = Palette.Text, modifier = Modifier.padding(top = 10.dp)) }
+    problem?.let { Text(it, fontSize = 14.sp, color = Palette.Bad, maxLines = 3, modifier = Modifier.padding(top = 10.dp)) }
+}
+
+/**
+ * "4K UHD · Dolby Vision · Dolby Atmos": the picture and sound a film offers, from its full
+ * metadata when loaded (HDR and object audio need the streams), else from the list summary.
+ * Atmos and DTS:X are as Plex names them; the engine checks the bitstream on open.
+ */
+fun techLine(detail: PlexController.DetailState?, listMedia: PlexMedia?): String {
+    val media = detail?.media ?: listMedia ?: return ""
+    val video = detail?.part?.video
+    val audio = detail?.audio
+    val resolution = when (media.videoResolution.lowercase()) {
+        "" -> null
+        "4k" -> "4K UHD"
+        "sd" -> "SD"
+        else -> "${media.videoResolution}p"
+    }
+    val hdr = video?.let {
+        when {
+            it.doviProfile != null -> "Dolby Vision"
+            it.colorTrc == "smpte2084" -> "HDR10"
+            it.colorTrc == "arib-std-b67" -> "HLG"
+            else -> null
+        }
+    }
+    val sound = audio?.let { soundName(it) } ?: listOfNotNull(
+        when (media.audioCodec.lowercase()) {
+            "" -> null
+            "truehd" -> "Dolby TrueHD"
+            "eac3" -> "Dolby Digital Plus"
+            "ac3" -> "Dolby Digital"
+            "dca", "dts" -> "DTS"
+            "pcm" -> "LPCM"
+            else -> media.audioCodec.uppercase()
+        },
+        media.audioChannels?.let { PlexMedia.channelsLabel(it) },
+    ).joinToString(" ").takeIf { it.isNotEmpty() }
+    return listOfNotNull(resolution, hdr, sound).joinToString("  ·  ")
+}
+
+private fun soundName(a: PlexStream): String = when {
+    a.mentionsAtmos -> "Dolby Atmos"
+    a.mentionsDtsX -> "DTS:X"
+    else -> {
+        val ch = a.audioChannelLayout.substringBefore('(').ifEmpty { a.channels?.let { PlexMedia.channelsLabel(it) } ?: "" }
+        val name = when (PlexStreamMap.family(a.codec)) {
+            "truehd" -> "Dolby TrueHD"
+            "eac3" -> "Dolby Digital Plus"
+            "ac3" -> "Dolby Digital"
+            "dts" -> if (a.profile.lowercase() == "ma") "DTS-HD MA" else if (a.profile.lowercase() == "hra") "DTS-HD HRA" else "DTS"
+            "aac" -> "AAC"
+            "pcm" -> "LPCM"
+            else -> a.codec.uppercase()
+        }
+        "$name $ch".trim()
     }
 }
 
@@ -158,39 +258,44 @@ private fun WelcomeHome(vm: AppViewModel) {
     InitialFocus(first, servers.size, account.signedIn, connect?.running)
     val now = rememberNow(disc.running || connect?.running == true)
 
-    Column(Modifier.fillMaxSize().padding(start = ContentStart, top = 72.dp, end = 64.dp)) {
-        Image(painterResource(dev.cinemaengine.R.drawable.logo), "CinemaEngine", Modifier.width(300.dp))
-        Spacer(Modifier.height(28.dp))
-        val c = connect
-        val status = when {
-            c?.running == true -> "Connecting to ${c.serverName}…  %.0f s".format((now - c.startedMs) / 1000.0)
-            c?.error != null -> "Could not connect to ${c.serverName}. ${c.error}"
-            disc.running -> "Looking for your Plex server…  %.0f s".format((now - disc.startedMs) / 1000.0)
-            servers.isEmpty() && !account.signedIn -> "Sign in to Plex to see your servers, or add one by its address."
-            servers.isEmpty() -> "No Plex server found on this network or in your account."
-            else -> "Choose a server."
-        }
-        Text(status, fontSize = 18.sp, color = if (c?.error != null) Palette.Warn else Palette.Text.copy(alpha = 0.85f))
-        if (c?.error != null) {
-            Text("Settings shows each address that was tried.", fontSize = 14.sp, color = Palette.Muted, modifier = Modifier.padding(top = 4.dp))
-        }
-        Spacer(Modifier.height(28.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            var focusTaken = false
-            fun firstMod(): Modifier = if (!focusTaken) { focusTaken = true; Modifier.focusRequester(first) } else Modifier
-            servers.take(3).forEach { r ->
-                PillButton(r.name, { vm.plex.openServer(r) }, firstMod(), icon = CinemaIcons.Play, primary = true, enabled = c?.running != true)
+    Column(Modifier.fillMaxSize()) {
+        TopNav(vm, NavTab.HOME)
+        Column(Modifier.padding(start = ContentStart, top = 64.dp, end = 64.dp)) {
+            val c = connect
+            Text(
+                when {
+                    c?.running == true -> "Connecting to ${c.serverName}"
+                    c?.error != null -> "Could not connect"
+                    disc.running -> "Looking for your Plex server"
+                    servers.isEmpty() -> "Welcome"
+                    else -> "Choose a server"
+                },
+                fontSize = 44.sp, fontWeight = FontWeight.Bold, color = Palette.Text,
+            )
+            val status = when {
+                c?.running == true -> "Trying its addresses…  %.0f s".format((now - c.startedMs) / 1000.0)
+                c?.error != null -> "${c.serverName}: ${c.error} Settings shows each address that was tried."
+                disc.running -> "Asking your Plex account and the local network…  %.0f s (up to %d s)".format((now - disc.startedMs) / 1000.0, PlexController.REQUEST_LIMIT_S)
+                servers.isEmpty() && !account.signedIn -> "Sign in to Plex to see your servers, or add one by its address."
+                servers.isEmpty() -> "No Plex server found on this network or in your account."
+                else -> "Your films play from the original files: no transcoding, ever."
             }
-            if (!account.signedIn) PillButton("Sign in to Plex", { vm.plex.startSignIn() }, firstMod(), primary = servers.isEmpty())
-            PillButton("Add server by address", { vm.navigate(Screen.PlexAddServer) }, firstMod())
-            PillButton("Settings", { vm.goTo(Screen.Settings) }, firstMod(), icon = CinemaIcons.Settings)
+            Text(status, fontSize = 16.sp, color = if (c?.error != null) Palette.Warn else Palette.Text.copy(alpha = 0.85f), modifier = Modifier.padding(top = 6.dp).width(640.dp))
+            Spacer(Modifier.height(26.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                var focusTaken = false
+                fun firstMod(): Modifier = if (!focusTaken) { focusTaken = true; Modifier.focusRequester(first) } else Modifier
+                servers.take(3).forEach { r ->
+                    PillButton(r.name, { vm.plex.openServer(r) }, firstMod(), icon = CinemaIcons.Play, primary = true, enabled = c?.running != true)
+                }
+                if (!account.signedIn) PillButton("Sign in to Plex", { vm.plex.startSignIn() }, firstMod(), primary = servers.isEmpty())
+                if (servers.isEmpty() && !disc.running) PillButton("Look again", { vm.plex.refreshServers() }, firstMod())
+                PillButton("Add server by address", { vm.navigate(dev.cinemaengine.ui.Screen.PlexAddServer) }, firstMod())
+            }
+            if (!disc.running && disc.summary != null) {
+                Text(disc.summary!!, fontSize = 13.sp, color = Palette.Muted, modifier = Modifier.padding(top = 26.dp))
+                disc.problems.take(3).forEach { Text(it, fontSize = 13.sp, color = Palette.Warn, maxLines = 2, modifier = Modifier.padding(top = 4.dp).width(820.dp)) }
+            }
         }
-        if (!disc.running && disc.summary != null) {
-            Text(disc.summary!!, fontSize = 13.sp, color = Palette.Muted, modifier = Modifier.padding(top = 28.dp))
-        }
-        Text(
-            "Looking takes up to %d s.".format(PlexController.REQUEST_LIMIT_S).takeIf { disc.running } ?: "",
-            fontSize = 13.sp, color = Palette.Muted, modifier = Modifier.padding(top = 4.dp),
-        )
     }
 }

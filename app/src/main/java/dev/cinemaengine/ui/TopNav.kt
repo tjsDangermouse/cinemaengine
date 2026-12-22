@@ -1,0 +1,119 @@
+@file:OptIn(ExperimentalTvMaterial3Api::class, ExperimentalComposeUiApi::class)
+
+package dev.cinemaengine.ui
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.tv.material3.Border
+import androidx.tv.material3.ClickableSurfaceDefaults
+import androidx.tv.material3.ExperimentalTvMaterial3Api
+import androidx.tv.material3.Surface
+import androidx.tv.material3.Text
+import kotlinx.coroutines.delay
+
+/** The top-level destinations, as tabs across the top of the screen. */
+enum class NavTab(val label: String) { HOME("Home"), LIBRARY("Library"), COLLECTIONS("Collections"), SETTINGS("Settings") }
+
+/** Left edge of the content on the top-level screens. */
+val ScreenStart = 32.dp
+
+/**
+ * Logo, tabs and clock across the top of the top-level screens. The current tab is a filled
+ * accent pill; the focused tab has an accent outline. Up from the content lands on the current tab.
+ * Library and Collections need a connected server and are left out without one.
+ */
+@Composable
+fun TopNav(vm: AppViewModel, selected: NavTab, modifier: Modifier = Modifier) {
+    val server by vm.plex.server.collectAsState()
+    val home by vm.plex.home.collectAsState()
+    val tabs = if (server != null && home.sections.any { it.supported }) NavTab.entries else listOf(NavTab.HOME, NavTab.SETTINGS)
+    val requesters = remember(tabs) { tabs.associateWith { FocusRequester() } }
+    val current = requesters[selected]
+    Row(
+        modifier.fillMaxWidth().padding(start = ScreenStart, end = 28.dp, top = 14.dp).height(40.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Image(painterResource(dev.cinemaengine.R.drawable.logo), "CinemaEngine", Modifier.width(182.dp))
+        Spacer(Modifier.width(44.dp))
+        Row(
+            Modifier.focusProperties { if (current != null) enter = { current } }.focusGroup(),
+            horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically,
+        ) {
+            tabs.forEach { tab ->
+                NavTabButton(tab.label, tab == selected, Modifier.focusRequester(requesters.getValue(tab))) { vm.openTab(tab) }
+            }
+        }
+        Spacer(Modifier.weight(1f))
+        Clock()
+    }
+}
+
+@Composable
+private fun NavTabButton(label: String, selected: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    var focused by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(20.dp)
+    val focusBorder = Border(BorderStroke(2.dp, if (selected) Palette.Text else Palette.Accent), shape = shape)
+    Surface(
+        onClick = onClick,
+        modifier = modifier.height(36.dp).onFocusChanged { focused = it.hasFocus },
+        shape = ClickableSurfaceDefaults.shape(shape),
+        colors = ClickableSurfaceDefaults.colors(
+            containerColor = if (selected) Palette.Accent else androidx.compose.ui.graphics.Color.Transparent,
+            contentColor = if (selected) Palette.Background else Palette.Text,
+            focusedContainerColor = if (selected) Palette.Accent else Palette.Text.copy(alpha = 0.08f),
+            focusedContentColor = if (selected) Palette.Background else Palette.Accent,
+            pressedContainerColor = Palette.Accent,
+            pressedContentColor = Palette.Background,
+        ),
+        border = ClickableSurfaceDefaults.border(border = if (focused) focusBorder else Border.None, focusedBorder = focusBorder),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.05f),
+    ) {
+        Text(
+            label, fontSize = 15.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            modifier = Modifier.align(Alignment.Center).padding(horizontal = 16.dp),
+        )
+    }
+}
+
+/** The time in the TV's own 12- or 24-hour setting, updated every few seconds. */
+@Composable
+private fun Clock() {
+    val context = LocalContext.current
+    var text by remember { mutableStateOf("") }
+    LaunchedEffect(Unit) {
+        val format = android.text.format.DateFormat.getTimeFormat(context)
+        while (true) {
+            text = format.format(java.util.Date())
+            delay(5_000)
+        }
+    }
+    Text(text, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = Palette.Text.copy(alpha = 0.9f))
+}

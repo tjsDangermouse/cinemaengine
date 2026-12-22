@@ -187,6 +187,85 @@ fun ArtworkCard(
     }
 }
 
+/** "1h 17m", "42m". */
+fun shortDuration(ms: Long): String {
+    if (ms in 0 until 60_000) return "${ms / 1000}s"
+    val m = (ms / 60_000).coerceAtLeast(0)
+    return if (m >= 60) "${m / 60}h ${m % 60}m" else "${m}m"
+}
+
+/**
+ * A home row card: a 16:9 still (a film's backdrop, an episode's own still) with the title below
+ * and, when [showProgress] and there is a resume point, a progress bar with "watched / runtime".
+ */
+@Composable
+fun StillCard(
+    server: PlexServer?,
+    item: PlexItem,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    width: Dp = 180.dp,
+    showProgress: Boolean = false,
+    onFocused: () -> Unit = {},
+) {
+    val shape = RoundedCornerShape(7.dp)
+    var focused by remember { mutableStateOf(false) }
+    val focusedBorder = Border(BorderStroke(3.dp, Palette.Accent), shape = shape)
+    androidx.compose.foundation.layout.Column(modifier.width(width)) {
+        Surface(
+            onClick = onClick,
+            modifier = Modifier.fillMaxWidth().height(width * 9 / 16).onFocusChanged {
+                focused = it.hasFocus
+                if (it.hasFocus) onFocused()
+            },
+            shape = ClickableSurfaceDefaults.shape(shape = shape),
+            colors = ClickableSurfaceDefaults.colors(
+                containerColor = Palette.Panel, focusedContainerColor = Palette.Panel, pressedContainerColor = Palette.Panel,
+            ),
+            border = ClickableSurfaceDefaults.border(border = if (focused) focusedBorder else Border.None, focusedBorder = focusedBorder),
+            scale = ClickableSurfaceDefaults.scale(focusedScale = 1.06f),
+        ) {
+            val path = when (item.type) {
+                "episode" -> item.thumb.ifEmpty { item.backdropPath }
+                else -> item.backdropPath.ifEmpty { item.thumb }
+            }
+            Text(
+                item.title, fontSize = 12.sp, color = Palette.Muted, textAlign = TextAlign.Center, maxLines = 3, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.align(Alignment.Center).padding(10.dp),
+            )
+            PlexArtwork(server, path, 480, Modifier.fillMaxSize())
+            if (item.watched && item.progress == null) {
+                Box(Modifier.align(Alignment.TopEnd).padding(6.dp).size(20.dp).clip(RoundedCornerShape(10.dp)).background(Palette.Accent)) {
+                    Text("✓", fontSize = 12.sp, color = Palette.Background, modifier = Modifier.align(Alignment.Center))
+                }
+            }
+        }
+        Text(
+            when (item.type) {
+                "episode" -> item.grandparentTitle.ifEmpty { item.title }
+                else -> item.title
+            },
+            fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            color = if (focused) Palette.Accent else Palette.Text,
+            modifier = Modifier.padding(top = 8.dp, start = 2.dp),
+        )
+        val sub = if (item.type == "episode") listOfNotNull(item.episodeCode, item.title.takeIf { it.isNotEmpty() }).joinToString("  ·  ") else null
+        if (sub != null) Text(sub, fontSize = 11.sp, color = Palette.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 2.dp))
+        val progress = item.progress
+        if (showProgress && progress != null) {
+            Row(Modifier.fillMaxWidth().padding(top = 5.dp, start = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(1f).height(3.dp).clip(RoundedCornerShape(2.dp)).background(Palette.Text.copy(alpha = 0.2f))) {
+                    Box(Modifier.fillMaxWidth(progress).height(3.dp).background(Palette.Accent))
+                }
+                Text(
+                    "${shortDuration(item.viewOffsetMs ?: 0)} / ${shortDuration(item.durationMs ?: 0)}",
+                    fontSize = 10.sp, color = Palette.Text.copy(alpha = 0.75f), maxLines = 1, modifier = Modifier.padding(start = 10.dp),
+                )
+            }
+        }
+    }
+}
+
 /** Resume progress along the bottom, and a tick for watched items. */
 @Composable
 fun BoxScope.CardMarks(item: PlexItem) {
@@ -203,8 +282,8 @@ fun BoxScope.CardMarks(item: PlexItem) {
 }
 
 /**
- * A pill-shaped action. [primary] is filled with the accent (Play); others are quiet until focused.
- * Focus is always shown as a filled accent pill, readable from across the room.
+ * The home cinema screens' action button. Unfocused it is a quiet dark-grey key; focused it gets
+ * an accent outline and accent text, readable from across the room. Icon-only buttons are round.
  */
 @Composable
 fun PillButton(
@@ -214,31 +293,40 @@ fun PillButton(
     icon: ImageVector? = null,
     primary: Boolean = false,
     enabled: Boolean = true,
+    /** The current choice of a group (e.g. the library shown): tinted with the accent. */
+    selected: Boolean = false,
 ) {
-    val shape = RoundedCornerShape(26.dp)
+    val shape = if (text.isEmpty()) RoundedCornerShape(50) else RoundedCornerShape(9.dp)
+    var focused by remember { mutableStateOf(false) }
+    val focusBorder = Border(BorderStroke(2.dp, Palette.Accent), shape = shape)
     Surface(
         onClick = onClick,
         enabled = enabled,
-        modifier = modifier.height(48.dp).focusProperties { canFocus = enabled },
+        // Disabled controls are skipped by D-pad navigation instead of trapping focus.
+        modifier = modifier.height(if (primary) 44.dp else 42.dp).focusProperties { canFocus = enabled }.onFocusChanged { focused = it.hasFocus },
         shape = ClickableSurfaceDefaults.shape(shape),
         colors = ClickableSurfaceDefaults.colors(
-            containerColor = if (primary) Palette.Text.copy(alpha = 0.14f) else Palette.Text.copy(alpha = 0.07f),
-            contentColor = Palette.Text,
-            focusedContainerColor = Palette.Accent,
-            focusedContentColor = Palette.Background,
-            pressedContainerColor = Palette.Accent,
-            pressedContentColor = Palette.Background,
-            disabledContainerColor = Palette.Text.copy(alpha = 0.04f),
+            containerColor = if (selected) Palette.Accent.copy(alpha = 0.2f) else Palette.Key,
+            contentColor = if (selected) Palette.Accent else Palette.Text,
+            focusedContainerColor = Palette.KeyFocused,
+            focusedContentColor = Palette.Accent,
+            pressedContainerColor = Palette.KeyFocused,
+            pressedContentColor = Palette.Accent,
+            disabledContainerColor = Palette.Key.copy(alpha = 0.5f),
             disabledContentColor = Palette.Muted.copy(alpha = 0.6f),
         ),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.05f),
+        border = ClickableSurfaceDefaults.border(border = if (focused) focusBorder else Border.None, focusedBorder = focusBorder),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.04f),
     ) {
-        Row(Modifier.fillMaxHeight().padding(horizontal = if (text.isEmpty()) 12.dp else 22.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (icon != null) Icon(icon, contentDescription = text.ifEmpty { null }, modifier = Modifier.size(24.dp))
+        Row(
+            Modifier.fillMaxHeight().padding(horizontal = if (text.isEmpty()) 11.dp else if (primary) 28.dp else 24.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (icon != null) Icon(icon, contentDescription = text.ifEmpty { null }, modifier = Modifier.size(if (text.isEmpty()) 22.dp else 20.dp))
             if (text.isNotEmpty()) {
                 Text(
-                    text, fontSize = 16.sp, fontWeight = FontWeight.Medium, maxLines = 1,
-                    modifier = Modifier.padding(start = if (icon != null) 10.dp else 0.dp),
+                    text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1,
+                    modifier = Modifier.padding(start = if (icon != null) 12.dp else 0.dp),
                 )
             }
         }

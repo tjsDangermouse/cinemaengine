@@ -444,9 +444,12 @@ class PlexController(private val app: Application, private val scope: CoroutineS
         if (replace) host.replace(screen) else host.navigate(screen)
     }
 
-    /** A library from the navigation rail: a top-level destination (the back stack resets). */
-    fun openLibrary(section: PlexSection) {
-        val path = "/library/sections/${section.key}/all"
+    /**
+     * A library's titles ([collections] false) or its collections, as a top-level destination
+     * (the Library and Collections tabs: the back stack resets to Home).
+     */
+    fun openLibrary(section: PlexSection, collections: Boolean = false) {
+        val path = "/library/sections/${section.key}/" + if (collections) "collections" else "all"
         if (_browse.value[path] == null || _browse.value[path]?.error != null) {
             _browse.update { it + (path to BrowseState(path, section.title)) }
             loadMore(path)
@@ -492,6 +495,8 @@ class PlexController(private val app: Application, private val scope: CoroutineS
         val partIndex: Int = 0,
         /** Busy saving a choice to the server, or the result of the last action. */
         val notice: String? = null,
+        /** Full metadata (streams included) has been loaded; list entries alone don't carry streams. */
+        val full: Boolean = false,
     ) {
         val media: PlexMedia? get() = item?.media?.getOrNull(mediaIndex)
         val part: PlexPart? get() = media?.parts?.getOrNull(partIndex)
@@ -518,7 +523,7 @@ class PlexController(private val app: Application, private val scope: CoroutineS
                 val item = server.metadata(ratingKey)
                 updateDetail(ratingKey) { st ->
                     st.copy(
-                        item = item, loading = false,
+                        item = item, loading = false, full = true,
                         mediaIndex = st.mediaIndex.coerceIn(0, (item.media.size - 1).coerceAtLeast(0)),
                         partIndex = 0,
                     )
@@ -526,6 +531,38 @@ class PlexController(private val app: Application, private val scope: CoroutineS
             } catch (e: Exception) {
                 DiagnosticsLog.e("plex", "Metadata failed: ${message(e)}", mapOf("ratingKey" to ratingKey))
                 updateDetail(ratingKey) { it.copy(loading = false, error = message(e)) }
+            }
+        }
+    }
+
+    /** Loads an item's full metadata into the cache without opening its page (Home's hero badges). */
+    fun prefetchDetail(item: PlexItem) {
+        if (!item.isPlayable) return
+        val st = _details.value[item.ratingKey]
+        if (st != null && (st.loading || st.full)) return
+        if (st == null) _details.update { it + (item.ratingKey to DetailState(item.ratingKey, item = item)) }
+        reloadDetail(item.ratingKey)
+    }
+
+    /**
+     * Home's Watch button: plays the item from its resume point, loading its full metadata first
+     * if needed (gives up after the usual request limit). Shows and collections open instead.
+     */
+    fun playFromHome(item: PlexItem) {
+        if (!item.isPlayable) { openItem(item); return }
+        val server = _server.value ?: return
+        val rk = item.ratingKey
+        if (_details.value[rk]?.full == true) { play(rk, fromStart = false); return }
+        if (_details.value[rk] == null) _details.update { it + (rk to DetailState(rk, item = item)) }
+        updateDetail(rk) { it.copy(loading = true, loadingSinceMs = now(), error = null, notice = "Loading the file details…") }
+        scope.launch(Dispatchers.IO) {
+            try {
+                val full = server.metadata(rk)
+                updateDetail(rk) { it.copy(item = full, loading = false, full = true, notice = null) }
+                onMain { play(rk, fromStart = false) }
+            } catch (e: Exception) {
+                DiagnosticsLog.e("plex", "Metadata failed: ${message(e)}", mapOf("ratingKey" to rk))
+                updateDetail(rk) { it.copy(loading = false, error = message(e), notice = "Could not load the file details: ${message(e)}") }
             }
         }
     }

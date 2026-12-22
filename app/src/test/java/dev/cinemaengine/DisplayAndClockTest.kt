@@ -32,6 +32,28 @@ class DisplayAndClockTest {
         assertEquals(14, switchTo(24000.0 / 1001, modes.first { it.id == 2 }))  // 1080p stays 1080p
     }
 
+    private fun chosen(fps: Double, w: Int, h: Int, current: DisplayModeInfo = uhd5994, rate: Boolean = true) =
+        DisplayModeMatcher.choose(current, modes, fps, w, h, matchRate = rate)
+
+    @Test fun filmResolutionIsMatched() {
+        val f23 = 24000.0 / 1001
+        assertEquals(14, (chosen(f23, 1920, 1080) as DisplayModeMatcher.Result.Switch).mode.id)   // 1080p film -> 1080p23.976
+        assertEquals(14, (chosen(f23, 1920, 800) as DisplayModeMatcher.Result.Switch).mode.id)    // scope 1080p is still 1080p
+        assertEquals(11, (chosen(f23, 3840, 1600) as DisplayModeMatcher.Result.Switch).mode.id)   // 4K stays 4K
+        // 720p has only 59.94 Hz on the Fire TV: a 23.976 film goes up to 1080p, never down.
+        assertEquals(14, (chosen(f23, 1280, 720) as DisplayModeMatcher.Result.Switch).mode.id)
+        assertEquals(4, (chosen(60000.0 / 1001, 1280, 720) as DisplayModeMatcher.Result.Switch).mode.id)
+        // SD has no modes: the next size up.
+        assertEquals(14, (chosen(f23, 720, 405) as DisplayModeMatcher.Result.Switch).mode.id)
+        assertEquals(12, (chosen(25.0, 720, 576) as DisplayModeMatcher.Result.Switch).mode.id)  // 25 -> 1080p50
+        // Frame-rate matching off: the film's size at the current rate.
+        assertEquals(2, (chosen(f23, 1920, 1080, rate = false) as DisplayModeMatcher.Result.Switch).mode.id)
+        // Already right.
+        assertTrue(chosen(f23, 1920, 1080, current = modes.first { it.id == 14 }) is DisplayModeMatcher.Result.Keep)
+        // Resolution matching off: the current size, as before.
+        assertEquals(11, (DisplayModeMatcher.choose(uhd5994, modes, f23, 1920, 1080, matchResolution = false) as DisplayModeMatcher.Result.Switch).mode.id)
+    }
+
     @Test fun keepsTheModeWhenAlreadyRightOrNoMatch() {
         assertTrue(DisplayModeMatcher.choose(uhd5994, modes, 60000.0 / 1001) is DisplayModeMatcher.Result.Keep)
         assertTrue(DisplayModeMatcher.choose(modes.first { it.id == 4 }, modes, 24000.0 / 1001) is DisplayModeMatcher.Result.Keep)

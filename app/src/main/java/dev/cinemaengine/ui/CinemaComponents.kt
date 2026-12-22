@@ -130,12 +130,7 @@ fun BadgeRow(badges: List<Pair<String, Boolean>>, modifier: Modifier = Modifier)
 fun mediaBadges(media: PlexMedia?): List<Pair<String, Boolean>> {
     val m = media ?: return emptyList()
     return listOfNotNull(
-        when (m.videoResolution.lowercase()) {
-            "" -> null
-            "4k" -> "4K" to true
-            "sd" -> "SD" to false
-            else -> "${m.videoResolution}p" to false
-        },
+        m.resolution.takeIf { it.isNotEmpty() }?.let { it to (it == "4K") },
         m.videoCodec.uppercase().takeIf { it.isNotEmpty() }?.let { (if (it == "H265") "HEVC" else it) to false },
         listOfNotNull(
             when (m.audioCodec.lowercase()) {

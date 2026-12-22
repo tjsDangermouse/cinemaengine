@@ -125,17 +125,15 @@ data class PlexMedia(
     val editionTitle: String,
     val parts: List<PlexPart>,
 ) {
+    /** The picture size of this version, measured ("4K", "1080p", "720p", "480p", "SD"; "" if unknown): see [resolutionName]. */
+    val resolution: String get() = parts.firstOrNull()?.video.let { v -> resolutionName(v?.width ?: width, v?.height ?: height, videoResolution) }
+
     val totalSize: Long? get() = parts.mapNotNull { it.size }.takeIf { it.size == parts.size && it.isNotEmpty() }?.sum()
 
     /** e.g. "4K · HEVC · TRUEHD 7.1 · MKV · 58.2 GB · 62.1 Mb/s". */
     val label: String get() = listOfNotNull(
         editionTitle.takeIf { it.isNotEmpty() },
-        when (videoResolution.lowercase()) {
-            "" -> null
-            "4k" -> "4K"
-            "sd" -> "SD"
-            else -> "${videoResolution}p"
-        },
+        resolution.takeIf { it.isNotEmpty() },
         videoCodec.uppercase().takeIf { it.isNotEmpty() },
         listOfNotNull(audioCodec.uppercase().takeIf { it.isNotEmpty() }, audioChannels?.let { channelsLabel(it) }).joinToString(" ").takeIf { it.isNotEmpty() },
         container.uppercase().takeIf { it.isNotEmpty() },
@@ -145,6 +143,31 @@ data class PlexMedia(
     ).joinToString("  ·  ")
 
     companion object {
+        /**
+         * "4K", "1080p", "720p", "480p"/"576p" or "SD" from the picture's real width and height, so a
+         * 1080p file is never called 4K whatever its label says. By width, so a 2.39:1 crop (3840×1600)
+         * is still 4K and 1920×800 is 1080p ([PlexVersions.resolutionTier]). Falls back to Plex's
+         * [label] ("4k", "1080", "sd") only when the size is unknown; "" when nothing is known.
+         */
+        fun resolutionName(width: Int?, height: Int?, label: String): String {
+            val tier = PlexVersions.resolutionTier(width, height, label)
+            return when (tier) {
+                4 -> "4K"
+                3 -> "1080p"
+                2 -> "720p"
+                1 -> when {
+                    (height ?: 0) > 0 -> when {
+                        height!! >= 540 -> "576p"
+                        height >= 360 || (width ?: 0) >= 640 -> "480p"
+                        else -> "SD"
+                    }
+                    label.toIntOrNull() != null -> "${label}p"
+                    else -> "SD"
+                }
+                else -> ""
+            }
+        }
+
         fun channelsLabel(ch: Int): String = when (ch) {
             8 -> "7.1"
             6 -> "5.1"

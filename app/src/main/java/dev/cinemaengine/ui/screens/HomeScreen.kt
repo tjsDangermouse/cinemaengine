@@ -1,6 +1,9 @@
 package dev.cinemaengine.ui.screens
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.BringIntoViewSpec
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
@@ -18,16 +21,19 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -54,6 +60,7 @@ import dev.cinemaengine.ui.StillCard
 import dev.cinemaengine.ui.TopNav
 import dev.cinemaengine.ui.shortDuration
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /** Left edge of the content on the top-level screens. */
 val ContentStart = ScreenStart
@@ -76,6 +83,7 @@ fun HomeScreen(vm: AppViewModel, featuredKey: String? = null) {
  * and the Version, Audio, Subtitles and Details icons; below them the film's cast and More like this.
  */
 @Composable
+@OptIn(ExperimentalFoundationApi::class)
 private fun ServerHome(vm: AppViewModel, server: PlexServer, featuredKey: String?) {
     val home by vm.plex.home.collectAsState()
     val details by vm.plex.details.collectAsState()
@@ -157,9 +165,19 @@ private fun ServerHome(vm: AppViewModel, server: PlexServer, featuredKey: String
         // The tab bar stays put; only the hero and the rows below it scroll.
         Column(Modifier.fillMaxSize()) {
         TopNav(vm, if (filmPage) null else NavTab.HOME, selectedFocus = homeTab) // a film page belongs to no tab
+        // On a TV, Compose scrolls a list so the focused control sits a third of the way down ("pivot"),
+        // which pushed the film page's title off the top. The film page scrolls only as far as it must,
+        // and returns to the top whenever the focus is back on the buttons. The rows keep the TV behaviour.
+        val tvScroll = LocalBringIntoViewSpec.current
+        val scope = rememberCoroutineScope()
+        CompositionLocalProvider(LocalBringIntoViewSpec provides if (filmPage) MinimalScroll else tvScroll) {
         LazyColumn(Modifier.fillMaxWidth().weight(1f), state = list, contentPadding = PaddingValues(bottom = 40.dp)) {
             item {
-                Column(Modifier.padding(start = ContentStart, top = if (filmPage) 48.dp else 34.dp, end = 48.dp).width(if (filmPage) 600.dp else 560.dp)) {
+                Column(
+                    Modifier
+                        .onFocusChanged { if (filmPage && it.hasFocus) scope.launch { list.animateScrollToItem(0) } }
+                        .padding(start = ContentStart, top = if (filmPage) 48.dp else 34.dp, end = 48.dp).width(if (filmPage) 600.dp else 560.dp),
+                ) {
                     when {
                         hero != null && !filmPage -> {
                             HomeHero(hero)
@@ -247,8 +265,10 @@ private fun ServerHome(vm: AppViewModel, server: PlexServer, featuredKey: String
             if (filmPage && full != null && full.cast.isNotEmpty()) item(key = "cast") {
                 Column(Modifier.padding(top = 30.dp)) {
                     Text("Cast", fontSize = 22.sp, fontWeight = FontWeight.SemiBold, color = Palette.Text, modifier = Modifier.padding(start = ContentStart + 2.dp, bottom = 4.dp))
-                    LazyRow(contentPadding = PaddingValues(horizontal = ContentStart, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        itemsIndexed(full.cast, key = { i, p -> "$i:${p.name}" }) { _, person -> PersonCard(server, person) }
+                    CompositionLocalProvider(LocalBringIntoViewSpec provides tvScroll) {
+                        LazyRow(contentPadding = PaddingValues(horizontal = ContentStart, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            itemsIndexed(full.cast, key = { i, p -> "$i:${p.name}" }) { _, person -> PersonCard(server, person) }
+                        }
                     }
                 }
             }
@@ -257,9 +277,11 @@ private fun ServerHome(vm: AppViewModel, server: PlexServer, featuredKey: String
                 Column(Modifier.padding(top = 22.dp)) {
                     Text("More like this", fontSize = 22.sp, fontWeight = FontWeight.SemiBold, color = Palette.Text, modifier = Modifier.padding(start = ContentStart + 2.dp, bottom = 4.dp))
                     val gap = 14.dp
-                    LazyRow(contentPadding = PaddingValues(horizontal = ContentStart, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(gap)) {
-                        itemsIndexed(related, key = { i, it -> "$i:${it.ratingKey}" }) { _, item ->
-                            StillCard(server, item, { vm.plex.openItem(item) }, width = (screenWidth - ContentStart * 2 - gap * 3) / 4)
+                    CompositionLocalProvider(LocalBringIntoViewSpec provides tvScroll) {
+                        LazyRow(contentPadding = PaddingValues(horizontal = ContentStart, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(gap)) {
+                            itemsIndexed(related, key = { i, it -> "$i:${it.ratingKey}" }) { _, item ->
+                                StillCard(server, item, { vm.plex.openItem(item) }, width = (screenWidth - ContentStart * 2 - gap * 3) / 4)
+                            }
                         }
                     }
                 }
@@ -294,10 +316,15 @@ private fun ServerHome(vm: AppViewModel, server: PlexServer, featuredKey: String
             }
         }
         }
+        }
         panelFor?.let { FilmDetailsPanel(vm, it, start = panelStart, onClose = { panelFor = null }) }
         if (opening != null) OpeningCover()
     }
 }
+
+/** Scrolls only as far as needed to show the focused control (Compose's non-TV default). */
+@OptIn(ExperimentalFoundationApi::class)
+private val MinimalScroll = object : BringIntoViewSpec {}
 
 /**
  * Covers the screen while a film opens: black, with the gold ring turning in the middle, no text.
@@ -432,17 +459,24 @@ fun techLine(detail: PlexController.DetailState?, listMedia: PlexMedia?): String
 /**
  * The picture and sound a film offers, as tags ("4K UHD", "Dolby Vision", "Dolby Atmos"), from its
  * full metadata when loaded (HDR and object audio need the streams), else from the list summary.
- * [audio] overrides the track Plex has chosen (the Player passes the one actually playing).
+ * [audio] overrides the track Plex has chosen (the Player passes the one actually playing), and
+ * [videoSize] the picture size Plex reports (the Player passes the size the engine measured in the file).
+ * The resolution tag goes by the picture's real width and height ([PlexMedia.resolutionName]).
  * Atmos and DTS:X are as Plex names them; the engine checks the bitstream on open.
  */
-fun techTags(detail: PlexController.DetailState?, listMedia: PlexMedia?, audio: PlexStream? = detail?.audio): List<String> {
+fun techTags(
+    detail: PlexController.DetailState?,
+    listMedia: PlexMedia?,
+    audio: PlexStream? = detail?.audio,
+    videoSize: Pair<Int, Int>? = null,
+): List<String> {
     val media = detail?.media ?: listMedia ?: return emptyList()
     val video = detail?.part?.video
-    val resolution = when (media.videoResolution.lowercase()) {
+    val name = videoSize?.let { (w, h) -> PlexMedia.resolutionName(w, h, media.videoResolution) } ?: media.resolution
+    val resolution = when (name) {
         "" -> null
-        "4k" -> "4K UHD"
-        "sd" -> "SD"
-        else -> "${media.videoResolution}p"
+        "4K" -> "4K UHD"
+        else -> name
     }
     val hdr = video?.let {
         when {

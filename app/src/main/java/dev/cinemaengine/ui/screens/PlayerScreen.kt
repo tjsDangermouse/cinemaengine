@@ -349,6 +349,7 @@ private fun TransportOverlay(
         val server by vm.plex.server.collectAsState()
         val selectedAudio by vm.selected.collectAsState()
         val film = plexKey?.let { details[it] }?.takeIf { it.full }
+        val playerVideo by vm.playerVideo.collectAsState()
         if (showTitle) Row(verticalAlignment = Alignment.Bottom) {
             Column(Modifier.weight(1f)) {
                 TitleLogo(server, film?.item?.logo.orEmpty(), vm.sourceName, Modifier.padding(bottom = 4.dp).height(64.dp).fillMaxWidth(0.4f)) {
@@ -357,7 +358,9 @@ private fun TransportOverlay(
                 if (film != null) {
                     // The sound tag follows the track playing, which the Audio panel can change without telling Plex.
                     val playing = selectedAudio?.let { a -> film.part?.audio?.firstOrNull { it.index == a.index } } ?: film.audio
-                    TechTags(techTags(film, null, playing), Modifier.padding(top = 6.dp))
+                    // The resolution is the size of the picture the engine found in the file, once it has opened.
+                    val size = playerVideo?.first?.takeIf { it.width > 0 && it.height > 0 }?.let { it.width to it.height }
+                    TechTags(techTags(film, null, playing, size), Modifier.padding(top = 6.dp))
                 }
             }
             chapter?.let { Text(it, fontSize = 14.sp, color = Palette.Muted, maxLines = 1, modifier = Modifier.padding(start = 16.dp)) }

@@ -82,6 +82,13 @@ fun TracksScreen(vm: AppViewModel) {
                     Modifier.fillMaxWidth().padding(vertical = 4.dp),
                     subtitle = "Switch the TV to the film's frame rate (e.g. 23.976 Hz) before playback",
                 )
+                val matchRes by vm.matchResolution.collectAsState()
+                FocusButton(
+                    "Match resolution: ${if (matchRes) "On" else "Off"}",
+                    { vm.setMatchResolution(!matchRes) },
+                    Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                    subtitle = "Send a 1080p film to the TV as 1080p (the TV upscales); off keeps the current output size",
+                )
             }
             SectionTitle("Audio test bench (audio only, choose a method)")
             info.audio.forEachIndexed { i, a ->

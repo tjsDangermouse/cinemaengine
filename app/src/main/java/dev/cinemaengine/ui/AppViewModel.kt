@@ -962,17 +962,30 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         else DiagnosticsLog.w("display", "HDMI audio still refuses ${plan.encodingName} after $ms ms; starting anyway")
     }
 
-    /** Requests the film's frame rate (same resolution) and waits until the TV has switched. Returns true if it switched. Bounded. */
+    /** Requests the film's frame rate and resolution (see [DisplayModeMatcher]) and waits until the TV has switched. Returns true if it switched. Bounded. */
+    /** Switch the HDMI output to the film's resolution (1080p for a 1080p film) so the TV upscales, not the Fire TV. */
+    private val _matchResolution = MutableStateFlow(prefs.getBoolean("matchResolution", true))
+    val matchResolution: StateFlow<Boolean> = _matchResolution
+    fun setMatchResolution(on: Boolean) {
+        _matchResolution.value = on
+        prefs.edit().putBoolean("matchResolution", on).apply()
+    }
+
     private suspend fun matchDisplayMode(s: EngineSession): Boolean {
         val display = getApplication<Application>().getSystemService(DisplayManager::class.java)?.getDisplay(Display.DEFAULT_DISPLAY)
         val v = s.info.video.firstOrNull()
         if (display == null || v == null) return false
         val current = display.mode.info()
-        if (!_matchFrameRate.value) {
-            _displayStatus.value = "$current (frame-rate matching off)"
-            return false
-        }
-        when (val r = DisplayModeMatcher.choose(current, display.supportedModes.map { it.info() }, v.frameRate)) {
+        val modes = display.supportedModes.map { it.info() }
+        val r = DisplayModeMatcher.choose(
+            current, modes, v.frameRate, v.width, v.height,
+            matchRate = _matchFrameRate.value, matchResolution = _matchResolution.value,
+        )
+        DiagnosticsLog.i("display", "Choosing the display mode", mapOf(
+            "film" to "${v.width}x${v.height} @ ${"%.3f".format(v.frameRate)} fps", "current" to current.toString(),
+            "matchRate" to _matchFrameRate.value, "matchResolution" to _matchResolution.value, "modes" to modes.joinToString("; "),
+        ))
+        when (r) {
             is DisplayModeMatcher.Result.Keep -> {
                 _displayStatus.value = "$current (${r.reason})"
                 DiagnosticsLog.i("display", "Display mode kept", mapOf("mode" to current.toString(), "reason" to r.reason))
@@ -980,7 +993,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
             is DisplayModeMatcher.Result.Switch -> {
                 val target = r.mode
-                _displayStatus.value = "Switching the TV to ${"%.3f".format(target.refreshHz)} Hz…"
+                _displayStatus.value = "Switching the TV to $target…"
                 DiagnosticsLog.i("display", "Requesting display mode", mapOf("from" to current.toString(), "to" to target.toString(), "reason" to r.reason))
                 _preferredDisplayModeId.value = target.id
                 val started = System.currentTimeMillis()
@@ -997,7 +1010,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     _displayStatus.value = "$now (matched)"
                     DiagnosticsLog.i("display", "Display mode switched", mapOf("mode" to now.toString(), "ms" to tookMs))
                 } else {
-                    _displayStatus.value = "$now (TV did not switch to ${"%.3f".format(target.refreshHz)} Hz)"
+                    _displayStatus.value = "$now (TV did not switch to $target)"
                     DiagnosticsLog.w("display", "Display mode switch timed out", mapOf("requested" to target.toString(), "current" to now.toString(), "ms" to tookMs))
                 }
                 return true

@@ -92,4 +92,21 @@ class PlexVersionsTest {
         assertEquals(0, PlexVersions.best(v))
         assertEquals(0, PlexVersions.best(emptyList()))
     }
+
+    @Test
+    fun resolutionComesFromThePictureSizeNotTheLabel() {
+        // A 1080p file that Plex (or a stale scan) labels "4k" is still 1080p.
+        val v = versions(version(1, 1920, 1080, "4k", 20_000, audioCodec = "ac3", channels = 6)).single()
+        assertEquals("1080p", v.resolution)
+        assertEquals("4K", PlexMedia.resolutionName(3840, 1600, ""))
+        assertEquals("1080p", PlexMedia.resolutionName(1920, 800, "4k"))
+        assertEquals("720p", PlexMedia.resolutionName(1280, 534, ""))
+        assertEquals("576p", PlexMedia.resolutionName(720, 576, "sd"))
+        assertEquals("480p", PlexMedia.resolutionName(720, 405, "sd"))
+        // No size known: Plex's label is all there is.
+        assertEquals("4K", PlexMedia.resolutionName(null, null, "4k"))
+        assertEquals("480p", PlexMedia.resolutionName(null, null, "480"))
+        assertEquals("SD", PlexMedia.resolutionName(null, null, "sd"))
+        assertEquals("", PlexMedia.resolutionName(null, null, ""))
+    }
 }

@@ -49,7 +49,11 @@ import dev.cinemaengine.provider.dlna.DlnaDevice
 import dev.cinemaengine.provider.dlna.DlnaDiscovery
 import dev.cinemaengine.provider.dlna.DlnaProvider
 import dev.cinemaengine.BuildConfig
+import dev.cinemaengine.provider.plex.PlexServer
+import dev.cinemaengine.provider.plex.PlexStream
 import dev.cinemaengine.provider.plex.PlexStreamMap
+import dev.cinemaengine.engine.subtitle.SubtitleCue
+import dev.cinemaengine.engine.subtitle.SubtitleFile
 import dev.cinemaengine.validation.RecentSources
 import dev.cinemaengine.validation.ValidationRecord
 import dev.cinemaengine.validation.ValidationStore
@@ -554,6 +558,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 ),
             )
             plexNowPlaying = PlexController.NowPlaying(req.server, req.item.ratingKey, req.part.durationMs ?: req.item.durationMs, name)
+            setPlexSubtitles(s, req)
             playFilm(stream, startUs = req.startMs * 1000)
         }) { HttpMediaSource(req.resolved.url, req.resolved.requestHeaders) }
     }
@@ -599,6 +604,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun closeSession() {
         endPlexPlayback()
+        subtitlesFor = 0L
+        _subtitleOptions.value = emptyList()
+        _subtitleChoice.value = null
+        _subtitleNotice.value = null
+        externalCues.clear()
+        subtitleServer = null
         stopPlayer()
         videoDrain?.stop()
         videoDrain = null
@@ -993,6 +1004,123 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** The chapter playing now, e.g. "Chapter 4 (4/28)", or null. */
     fun chapterLabel(posUs: Long): String? = _session.value?.info?.chapters?.let { ChapterNav.label(it, posUs) }
 
+    // ------------------------------------------------------------------ subtitles
+
+    /**
+     * A subtitle the Player can show: an embedded stream ([streamIndex], FFmpeg's) or, from Plex,
+     * a file beside the film ([plex] with a key). [plex] is also how a choice is saved to Plex.
+     */
+    data class SubtitleOption(val id: String, val label: String, val detail: String, val streamIndex: Int? = null, val plex: PlexStream? = null)
+
+    private val _subtitleOptions = MutableStateFlow<List<SubtitleOption>>(emptyList())
+    val subtitleOptions: StateFlow<List<SubtitleOption>> = _subtitleOptions
+    private val _subtitleChoice = MutableStateFlow<SubtitleOption?>(null)
+    /** The subtitle showing; null = off. */
+    val subtitleChoice: StateFlow<SubtitleOption?> = _subtitleChoice
+    private val _subtitleNotice = MutableStateFlow<String?>(null)
+    /** Loading or a problem with the chosen subtitle, for the Subtitles panel. */
+    val subtitleNotice: StateFlow<String?> = _subtitleNotice
+    /** The session the options were built for (0 = none). */
+    @Volatile private var subtitlesFor = 0L
+    @Volatile private var subtitleServer: PlexServer? = null
+    /** External files already fetched and parsed, by option id (a restart of the Player reuses them). */
+    private val externalCues = java.util.concurrent.ConcurrentHashMap<String, List<SubtitleCue>>()
+
+    /** What to draw now, at the picture's clock. Called by the Player screen every frame or so. */
+    fun visibleSubtitles(): List<SubtitleCue> {
+        val p = player ?: return emptyList()
+        return p.subtitles.at(p.subtitleClockUs())
+    }
+
+    /** Plex's subtitles for the part, matched to the file's streams; Plex's own choice is shown. */
+    private fun setPlexSubtitles(s: EngineSession, req: PlexController.PlayRequest) {
+        val ff = s.info.subtitles
+        val plexSubs = req.part.subtitles
+        val embedded = plexSubs.filter { !it.isExternal }
+        val options = ArrayList<SubtitleOption>()
+        val used = HashSet<Int>()
+        plexSubs.forEach { ps ->
+            if (ps.isExternal) {
+                options += SubtitleOption("plex:${ps.id}", ps.label, "${ps.codec.uppercase()} file beside the film", plex = ps)
+                return@forEach
+            }
+            // Plex's index is the container's stream index, as FFmpeg numbers them; else by position.
+            val match = ff.firstOrNull { it.index == ps.index } ?: ff.getOrNull(embedded.indexOf(ps))
+            if (match == null || !used.add(match.index)) {
+                DiagnosticsLog.w("subtitles", "Plex's subtitle ${ps.label} has no matching stream in the file", mapOf("plexIndex" to ps.index))
+                return@forEach
+            }
+            options += SubtitleOption("ff:${match.index}", ps.label, "${match.formatName} in the file", streamIndex = match.index, plex = ps)
+        }
+        ff.filter { it.index !in used }.forEach { options += SubtitleOption("ff:${it.index}", it.label, "${it.formatName} in the file", streamIndex = it.index) }
+        subtitleServer = req.server
+        externalCues.clear()
+        _subtitleOptions.value = options
+        _subtitleChoice.value = req.subtitle?.let { chosen -> options.firstOrNull { it.plex?.id == chosen.id } }
+        _subtitleNotice.value = null
+        subtitlesFor = s.handle
+        DiagnosticsLog.i("subtitles", "Subtitles from Plex", mapOf("tracks" to options.size, "chosen" to _subtitleChoice.value?.label))
+    }
+
+    /** Any other source: the file's own subtitle streams, off to begin with. */
+    private fun ensureSubtitleOptions(s: EngineSession) {
+        if (subtitlesFor == s.handle) return
+        subtitlesFor = s.handle
+        subtitleServer = null
+        externalCues.clear()
+        _subtitleOptions.value = s.info.subtitles.map { SubtitleOption("ff:${it.index}", it.label, "${it.formatName} in the file", streamIndex = it.index) }
+        _subtitleChoice.value = null
+        _subtitleNotice.value = null
+    }
+
+    /** Shows [option] (null = off) on the Player; from Plex, the choice is saved there too. */
+    fun chooseSubtitle(option: SubtitleOption?) {
+        if (option?.id == _subtitleChoice.value?.id) return
+        _subtitleChoice.value = option
+        val s = _session.value
+        val p = player
+        if (s != null && p != null) applySubtitle(p, s, option)
+        plexNowPlaying?.let { np -> if (option == null || option.plex != null) plex.chooseSubtitle(np.ratingKey, option?.plex) }
+    }
+
+    private val subtitleLock = kotlinx.coroutines.sync.Mutex()
+
+    private fun applySubtitle(p: PlaybackController, s: EngineSession, option: SubtitleOption?) {
+        viewModelScope.launch(Dispatchers.IO) { subtitleLock.lock(); try { applySubtitleLocked(p, s, option) } finally { subtitleLock.unlock() } }
+    }
+
+    /** One change at a time, in order; a choice already replaced by a newer one is skipped. */
+    private fun applySubtitleLocked(p: PlaybackController, s: EngineSession, option: SubtitleOption?) {
+        if (_subtitleChoice.value?.id != option?.id || player !== p) return
+        if (option == null) {
+            p.subtitles.off()
+            _subtitleNotice.value = null
+            return
+        }
+        val idx = option.streamIndex
+        if (idx != null) {
+            val err = p.subtitles.selectEmbedded(idx)
+            if (_subtitleChoice.value?.id == option.id) _subtitleNotice.value = err?.let { "Could not show these subtitles: ${Redact.text(it)}" }
+            return
+        }
+        val ps = option.plex ?: return
+        val server = subtitleServer ?: return
+        try {
+            val cues = externalCues[option.id] ?: run {
+                _subtitleNotice.value = "Loading the subtitle file…"
+                val bytes = server.subtitleFile(ps)
+                SubtitleFile.parse(bytes, ps.codec, s.info.startTimeUs).also { externalCues[option.id] = it }
+            }
+            if (_subtitleChoice.value?.id != option.id || player !== p) return
+            p.subtitles.selectExternal(cues, option.label)
+            _subtitleNotice.value = if (cues.isEmpty()) "The subtitle file has no lines CinemaEngine could read." else null
+        } catch (e: Exception) {
+            val msg = Redact.text(e.message)?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
+            DiagnosticsLog.e("subtitles", "Could not load the subtitle file: $msg", mapOf("track" to option.label))
+            if (_subtitleChoice.value?.id == option.id) _subtitleNotice.value = "Could not load the subtitle file: $msg"
+        }
+    }
+
     /** Switches the Player to another audio track at the current position. */
     fun switchAudioTrack(stream: AudioStreamInfo) {
         val p = player ?: return
@@ -1069,6 +1197,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val p = PlaybackController(s, e, viewModelScope, videoFactory)
         p.audioDelayUs = _audioDelayMs.value * 1000L
         player = p
+        ensureSubtitleOptions(s)
+        applySubtitle(p, s, _subtitleChoice.value)
         val startPts = s.info.startTimeUs + playerStartUs
         playerStartUs = 0
         p.start(audioPlan, stream.index, startPts)

@@ -44,7 +44,12 @@ data class PlexStream(
     val width: Int?,
     val height: Int?,
     val frameRate: Double?,
+    /** For a subtitle file beside the film (not in it): its address on the server, "/library/streams/<id>". */
+    val key: String = "",
 ) {
+    /** A subtitle in its own file beside the film, which Plex serves at [key]. */
+    val isExternal: Boolean get() = isSubtitle && key.isNotEmpty()
+
     val isVideo: Boolean get() = streamType == 1
     val isAudio: Boolean get() = streamType == 2
     val isSubtitle: Boolean get() = streamType == 3
@@ -376,6 +381,7 @@ object PlexParser {
         width = o.intOrNull("width"),
         height = o.intOrNull("height"),
         frameRate = o.doubleOrNull("frameRate"),
+        key = o.str("key"),
     )
 
     fun pin(json: String): PlexPin {

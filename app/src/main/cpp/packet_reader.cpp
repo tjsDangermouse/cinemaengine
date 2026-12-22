@@ -60,13 +60,58 @@ int64_t PacketReader::ptsUs(const AVPacket* p) const {
 void PacketReader::clearLocked() {
     audioQ_.clear();
     videoQ_.clear();
+    for (auto& [idx, q] : subQs_) q.clear();
+    subBytes_ = 0;
+    generation_++;
+}
+
+void PacketReader::pruneSubtitlesLocked() {
+    // Packets well behind what audio (or video) has reached will never be needed again.
+    int64_t pos = audio_ >= 0 && audioQ_.delivered > 0 ? audioQ_.lastDeliveredPtsUs
+                : video_ >= 0 && videoQ_.delivered > 0 ? videoQ_.lastDeliveredPtsUs : -1;
+    if (pos >= 0) {
+        int64_t horizon = pos - kSubtitleKeepBehindUs;
+        for (auto& [idx, q] : subQs_) {
+            while (!q.packets.empty()) {
+                int64_t us = ptsUs(q.packets.front());
+                if (us < 0 || us >= horizon) break;
+                AVPacket* old = q.packets.front();
+                q.packets.pop_front();
+                q.bytes -= old->size;
+                subBytes_ -= old->size;
+                av_packet_free(&old);
+            }
+        }
+    }
+    // Past the cap (a long read-ahead with many picture tracks), the oldest packets of the
+    // largest queue go first; the chosen track is the last to lose any.
+    while (subBytes_ > kSubtitleLimitBytes) {
+        Queue* biggest = nullptr;  // the largest queue of a track not showing
+        Queue* chosen = nullptr;
+        for (auto& [idx, q] : subQs_) {
+            if (q.packets.empty()) continue;
+            if (idx == sub_) chosen = &q;
+            else if (!biggest || q.bytes > biggest->bytes) biggest = &q;
+        }
+        if (!biggest) biggest = chosen;
+        if (!biggest) break;
+        AVPacket* old = biggest->packets.front();
+        biggest->packets.pop_front();
+        biggest->bytes -= old->size;
+        subBytes_ -= old->size;
+        av_packet_free(&old);
+        subDropped_++;
+    }
 }
 
 void PacketReader::applyDiscard() {
     AVFormatContext* fmt = demux_.fmt();
     for (unsigned i = 0; i < fmt->nb_streams; i++) {
         int idx = static_cast<int>(i);
-        fmt->streams[i]->discard = (idx == audio_ || idx == video_) ? AVDISCARD_DEFAULT : AVDISCARD_ALL;
+        // Subtitle streams are always read (they are tiny), so switching subtitles never has to
+        // change what the demuxer reads while the reader thread runs.
+        bool sub = fmt->streams[i]->codecpar->codec_type == AVMEDIA_TYPE_SUBTITLE;
+        fmt->streams[i]->discard = (idx == audio_ || idx == video_ || sub) ? AVDISCARD_DEFAULT : AVDISCARD_ALL;
     }
 }
 
@@ -154,6 +199,18 @@ void PacketReader::run() {
             dataCv_.notify_all();
             break;
         }
+        AVStream* pst = demux_.stream(pkt->stream_index);
+        if (pst && pst->codecpar->codec_type == AVMEDIA_TYPE_SUBTITLE) {
+            AVPacket* owned = av_packet_alloc();
+            av_packet_move_ref(owned, pkt);
+            Queue& sq = subQs_[owned->stream_index];
+            sq.packets.push_back(owned);
+            sq.bytes += owned->size;
+            subBytes_ += owned->size;
+            pruneSubtitlesLocked();
+            if (owned->stream_index == sub_) dataCv_.notify_all();
+            continue;
+        }
         Queue* q = queueFor(pkt->stream_index);
         if (!q) {
             discardedPackets_++;
@@ -234,6 +291,43 @@ bool PacketReader::select(int audioIndex, int videoIndex, std::string& err) {
     LOGI("packet reader: audio stream %d, video stream %d%s", audioIndex, videoIndex,
          resumeUs >= 0 ? " (repositioned to the last delivered packet)" : "");
     return ok;
+}
+
+void PacketReader::setSubtitle(int streamIndex) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (streamIndex == sub_) return;
+    sub_ = streamIndex;
+    // The new track's queue is kept: it already holds the lines from just behind the playing
+    // position onwards. Lines already shown or behind are decoded and simply not drawn.
+    pruneSubtitlesLocked();
+    generation_++;
+    dataCv_.notify_all();
+}
+
+int PacketReader::takeSubtitle(AVPacket* out, int timeoutMs, int64_t& generation) {
+    std::unique_lock<std::mutex> lock(mutex_);
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+    auto empty = [&] { return sub_ < 0 || subQs_[sub_].packets.empty(); };
+    while (empty()) {
+        if (aborted_) return kAborted;
+        if (sub_ < 0) return kFailed;
+        if (!repositioning_ && eof_) return AVERROR_EOF;
+        if (dataCv_.wait_until(lock, deadline) == std::cv_status::timeout && empty()) {
+            if (aborted_) return kAborted;
+            if (sub_ < 0) return kFailed;
+            return kTimeout;
+        }
+    }
+    Queue& q = subQs_[sub_];
+    AVPacket* p = q.packets.front();
+    q.packets.pop_front();
+    q.bytes -= p->size;
+    subBytes_ -= p->size;
+    q.delivered++;
+    generation = generation_;
+    av_packet_move_ref(out, p);
+    av_packet_free(&p);
+    return 0;
 }
 
 void PacketReader::endReposition() {
@@ -354,6 +448,18 @@ std::string PacketReader::statsJson() const {
     j.kv("videoQueuedBytes", videoQ_.bytes);
     j.kv("videoQueuedSec", spanSec(videoQ_, video_));
     j.kv("videoDelivered", videoQ_.delivered);
+    j.kv("subtitleStream", sub_);
+    {
+        int64_t queued = 0, delivered = 0;
+        for (const auto& [idx, q] : subQs_) {
+            queued += static_cast<int64_t>(q.packets.size());
+            delivered += q.delivered;
+        }
+        j.kv("subtitleQueuedPackets", queued);
+        j.kv("subtitleQueuedBytes", subBytes_);
+        j.kv("subtitleDelivered", delivered);
+    }
+    j.kv("subtitleDropped", subDropped_);
     j.kv("packetsRead", packetsRead_);
     j.kv("bytesRead", bytesRead_);
     j.kv("discardedPackets", discardedPackets_);

@@ -42,7 +42,6 @@ object CinemaIcons {
     val Subtitles: ImageVector by lazy {
         icon("Subtitles", "M20 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2zM4 12h4v2H4v-2zm10 6H4v-2h10v2zm6 0h-4v-2h4v2zm0-4H10v-2h10v2z")
     }
-    val Stop: ImageVector by lazy { icon("Stop", "M6 6h12v12H6z") }
     val Restart: ImageVector by lazy {
         icon("Restart", "M12 5V1L7 6l5 5V7c3.31 0 6 2.69 6 6s-2.69 6-6 6-6-2.69-6-6H4c0 4.42 3.58 8 8 8s8-3.58 8-8-3.58-8-8-8z")
     }

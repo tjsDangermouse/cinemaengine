@@ -64,6 +64,8 @@ class PlexController(private val app: Application, private val scope: CoroutineS
         val audio: PlexStream?,
         val startMs: Long,
         val analyse: Boolean,
+        /** The subtitle chosen in Plex (null = off), and every subtitle Plex lists for the part. */
+        val subtitle: PlexStream? = null,
     )
 
     val account = PlexAccount(app)
@@ -635,7 +637,7 @@ class PlexController(private val app: Application, private val scope: CoroutineS
             is Resolution.Ok -> {
                 val start = if (fromStart || analyse || st.media?.parts?.size?.let { it > 1 } == true) 0L else item.viewOffsetMs ?: 0L
                 updateDetail(rk) { it.copy(notice = null) }
-                host.play(PlayRequest(server, item, media, part, r.media, st.audio, start, analyse))
+                host.play(PlayRequest(server, item, media, part, r.media, st.audio, start, analyse, st.subtitle))
             }
         }
     }

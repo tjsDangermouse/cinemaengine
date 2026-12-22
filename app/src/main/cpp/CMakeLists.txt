@@ -23,6 +23,7 @@ add_library(cinemaengine SHARED
     json_writer.cpp
     dovi_rpu.cpp
     hdr_sei.cpp
+    subtitle_decoder.cpp
 )
 
 target_include_directories(cinemaengine PRIVATE ${FFMPEG_PREFIX}/include)

@@ -86,7 +86,7 @@ private fun ServerHome(vm: AppViewModel, server: PlexServer, featuredKey: String
     val featured = featuredKey?.let { details[it]?.item }
     val hero = focused ?: featured ?: rows.firstOrNull()?.second?.firstOrNull()
     var panelFor by remember(featuredKey) { mutableStateOf<PlexItem?>(null) }
-    var panelOnAudio by remember(featuredKey) { mutableStateOf(false) }
+    var panelStart by remember(featuredKey) { mutableStateOf(FilmPanelStart.DETAILS) }
     val heroDetail = hero?.let { details[it.ratingKey] }
     // The badges need the file's streams, which lists don't carry: fetch them once the focus rests.
     LaunchedEffect(hero?.ratingKey) {
@@ -95,13 +95,29 @@ private fun ServerHome(vm: AppViewModel, server: PlexServer, featuredKey: String
         vm.plex.prefetchDetail(h)
     }
     val watch = remember { FocusRequester() }
-    InitialFocus(watch, server.machineId, featuredKey, hero != null, home.error != null, panelFor == null)
+    // Closing a panel puts focus back on the icon that opened it; otherwise Watch film has it.
+    val audioIcon = remember { FocusRequester() }
+    val subtitleIcon = remember { FocusRequester() }
+    val infoIcon = remember { FocusRequester() }
+    var panelWasOpen by remember(server.machineId, featuredKey) { mutableStateOf(false) }
+    val focusTarget = if (!panelWasOpen) watch else when (panelStart) {
+        FilmPanelStart.AUDIO -> audioIcon
+        FilmPanelStart.SUBTITLES -> subtitleIcon
+        FilmPanelStart.DETAILS -> infoIcon
+    }
+    fun openPanel(item: PlexItem, start: FilmPanelStart) {
+        panelStart = start
+        panelWasOpen = true
+        panelFor = item
+    }
+    InitialFocus(focusTarget, server.machineId, featuredKey, hero != null, home.error != null, panelFor == null)
     val list = androidx.compose.foundation.lazy.rememberLazyListState()
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     // Choosing a film card brings it up to the hero, with Watch film focused: Home is the film page.
     fun feature(item: PlexItem) {
         if (!item.isPlayable) { vm.plex.openItem(item); return }
         focused = item
+        panelWasOpen = false
         scope.launch {
             list.animateScrollToItem(0)
             runCatching { watch.requestFocus() }
@@ -140,12 +156,16 @@ private fun ServerHome(vm: AppViewModel, server: PlexServer, featuredKey: String
                                         icon = CinemaIcons.Restart, compact = true, enabled = opening == null, description = "Play from the start",
                                     )
                                 }
-                                // Choose the soundtrack before playing: opens the panel on its Audio page.
+                                // Choose the soundtrack (and below, the subtitles) before playing: opens the panel on that page.
                                 if (hero.isPlayable) {
-                                    PillButton("", { panelOnAudio = true; panelFor = hero }, icon = CinemaIcons.Audio, compact = true, description = "Audio track")
+                                    PillButton("", { openPanel(hero, FilmPanelStart.AUDIO) }, Modifier.focusRequester(audioIcon), icon = CinemaIcons.Audio, compact = true, description = "Audio track")
+                                }
+                                // Subtitles to show when the film starts; hidden once the file is known to have none.
+                                if (hero.isPlayable && heroDetail?.takeIf { it.full }?.part?.subtitles?.isEmpty() != true) {
+                                    PillButton("", { openPanel(hero, FilmPanelStart.SUBTITLES) }, Modifier.focusRequester(subtitleIcon), icon = CinemaIcons.Subtitles, compact = true, description = "Subtitles")
                                 }
                                 PillButton(
-                                    "", { if (hero.isPlayable) { panelOnAudio = false; panelFor = hero } else vm.plex.openItem(hero) },
+                                    "", { if (hero.isPlayable) openPanel(hero, FilmPanelStart.DETAILS) else vm.plex.openItem(hero) }, Modifier.focusRequester(infoIcon),
                                     icon = CinemaIcons.Info, compact = true, description = "Details",
                                 )
                             }
@@ -193,7 +213,7 @@ private fun ServerHome(vm: AppViewModel, server: PlexServer, featuredKey: String
                 Column(Modifier.padding(start = ContentStart, top = 16.dp)) { home.rowProblems.forEach { Text(it, fontSize = 13.sp, color = Palette.Warn) } }
             }
         }
-        panelFor?.let { FilmDetailsPanel(vm, it, startOnAudio = panelOnAudio, onClose = { panelFor = null }) }
+        panelFor?.let { FilmDetailsPanel(vm, it, start = panelStart, onClose = { panelFor = null }) }
     }
 }
 

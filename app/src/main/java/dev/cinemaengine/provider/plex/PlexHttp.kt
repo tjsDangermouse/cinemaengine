@@ -153,6 +153,23 @@ object PlexPartUrl {
 }
 
 /**
+ * Guards the subtitle files Plex keeps beside a film: `/library/streams/<id>`, served as stored.
+ * Anything that would make the server convert or transcode is refused, as for [PlexPartUrl].
+ */
+object PlexSubtitleUrl {
+    private val STREAM_PATH = Regex("""^/library/streams/\d+$""")
+    private val FORBIDDEN = Regex("""(?i)(transcode|/video/:/|/universal/|session)""")
+
+    fun problem(key: String): String? = when {
+        key.isEmpty() -> "Plex lists no file for this subtitle"
+        FORBIDDEN.containsMatchIn(key) -> "Plex offered a converted subtitle ($key); CinemaEngine only reads original files"
+        '?' in key -> "Subtitle URL carries parameters ($key); only the plain file URL is used"
+        !STREAM_PATH.matches(key) -> "Not a Plex subtitle file URL ($key)"
+        else -> null
+    }
+}
+
+/**
  * Finds FFmpeg's stream for the audio track chosen in Plex. Plex's `index` is the container's
  * stream index, which FFmpeg uses too for Matroska and MP4; the codec has to agree as well.
  * Falls back to the same position among audio tracks, then to codec and language.

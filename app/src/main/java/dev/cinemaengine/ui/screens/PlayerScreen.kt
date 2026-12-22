@@ -72,7 +72,7 @@ import kotlinx.coroutines.launch
 private const val OVERLAY_MS = 6000L
 
 /** The panel open over the film, if any. */
-private enum class PlayerPanel { INFO, AUDIO }
+private enum class PlayerPanel { INFO, AUDIO, SUBTITLES }
 
 /**
  * Full-screen playback. A key press shows a minimal overlay (title, progress, transport); Info
@@ -105,6 +105,7 @@ fun PlayerScreen(vm: AppViewModel) {
     val overlay = failure != null || (!dismissed && (now - lastKeyMs < OVERLAY_MS || status.state != AudioEngine.State.PLAYING || phase != null))
     val playPause = remember { FocusRequester() }
     val audioButton = remember { FocusRequester() }
+    val subtitleButton = remember { FocusRequester() }
     val infoButton = remember { FocusRequester() }
     val timeline = remember { FocusRequester() }
     // Left/Right with the controls hidden open them on the timeline, already scrubbing (as Plex does).
@@ -157,7 +158,13 @@ fun PlayerScreen(vm: AppViewModel) {
         // frame later, once the panel (which keeps focus while open) has gone.
         scope.launch {
             androidx.compose.runtime.withFrameNanos { }
-            runCatching { (if (from == PlayerPanel.INFO) infoButton else audioButton).requestFocus() }
+            runCatching {
+                when (from) {
+                    PlayerPanel.INFO -> infoButton
+                    PlayerPanel.SUBTITLES -> subtitleButton
+                    else -> audioButton
+                }.requestFocus()
+            }
         }
     }
     // Back, in order: close a panel, then hide the controls, then (nothing showing) stop the film,
@@ -175,7 +182,7 @@ fun PlayerScreen(vm: AppViewModel) {
     val root = remember { FocusRequester() }
     LaunchedEffect(overlay, panel) {
         if (!overlay) openOnTimeline = false
-        if (!overlay && panel != PlayerPanel.AUDIO) {
+        if (!overlay && panel != PlayerPanel.AUDIO && panel != PlayerPanel.SUBTITLES) {
             androidx.compose.runtime.withFrameNanos { }
             runCatching { root.requestFocus() }
         }
@@ -241,6 +248,11 @@ fun PlayerScreen(vm: AppViewModel) {
             modifier = Modifier.align(Alignment.Center).aspectRatio(aspect),
         )
 
+        SubtitleOverlay(
+            vm, cfg?.width ?: 0, cfg?.height ?: 0, aspect,
+            controlsShowing = overlay || panel == PlayerPanel.AUDIO || panel == PlayerPanel.SUBTITLES,
+        )
+
         // What the player is waiting for, in the middle of the screen.
         val waiting = phase ?: when (status.state) {
             AudioEngine.State.BUFFERING -> "Buffering…  ${(now - status.bufferingSinceMs).coerceAtLeast(0) / 1000} of ${AudioEngine.STARVATION_LIMIT_MS / 1000} s" +
@@ -257,9 +269,9 @@ fun PlayerScreen(vm: AppViewModel) {
         }
 
         // The Info panel stays up while the controls hide again, so it can be read over the film.
-        if (overlay || panel == PlayerPanel.AUDIO) {
+        if (overlay || panel == PlayerPanel.AUDIO || panel == PlayerPanel.SUBTITLES) {
             TransportOverlay(
-                vm, failure, paused, playPause, audioButton, infoButton, showTitle = panel != PlayerPanel.INFO,
+                vm, failure, paused, playPause, audioButton, subtitleButton, infoButton, showTitle = panel != PlayerPanel.INFO,
                 timeline = TimelineState(timeline, shownUs, posUs, durUs, scrubUs, ::scrubMove, ::scrubCommit),
                 onPanel = { if (panel == it) closePanel() else panel = it }, modifier = Modifier.align(Alignment.BottomStart),
             )
@@ -267,6 +279,7 @@ fun PlayerScreen(vm: AppViewModel) {
         when (panel) {
             PlayerPanel.INFO -> InfoPanel(vm, Modifier.align(Alignment.TopEnd))
             PlayerPanel.AUDIO -> AudioPanel(vm, onDone = { closePanel() }, Modifier.align(Alignment.TopEnd))
+            PlayerPanel.SUBTITLES -> SubtitlePanel(vm, onDone = { closePanel() }, Modifier.align(Alignment.TopEnd))
             null -> Unit
         }
     }
@@ -279,6 +292,7 @@ private fun TransportOverlay(
     paused: Boolean,
     playPause: FocusRequester,
     audioButton: FocusRequester,
+    subtitleButton: FocusRequester,
     infoButton: FocusRequester,
     showTitle: Boolean,
     timeline: TimelineState,
@@ -321,7 +335,11 @@ private fun TransportOverlay(
             )
         }
         failure?.let {
-            Text(it, fontSize = 15.sp, color = Palette.Bad, maxLines = 3, modifier = Modifier.padding(top = 10.dp))
+            // Retry sits with the message, so the row of controls below keeps its width.
+            Row(Modifier.padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                Text(it, fontSize = 15.sp, color = Palette.Bad, maxLines = 3, modifier = Modifier.weight(1f))
+                PillButton("Retry from here", { vm.retryPlayer() }, primary = true)
+            }
         }
         Row(Modifier.padding(top = 16.dp).focusGroup(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
             if (chapters.isNotEmpty()) PillButton("", { vm.previousChapter() }, icon = CinemaIcons.SkipPrevious)
@@ -333,11 +351,10 @@ private fun TransportOverlay(
             PillButton("", { vm.seekBy(30_000_000) }, icon = CinemaIcons.Forward)
             if (chapters.isNotEmpty()) PillButton("", { vm.nextChapter() }, icon = CinemaIcons.SkipNext)
             Spacer(Modifier.width(24.dp))
-            if (failure != null) PillButton("Retry from here", { vm.retryPlayer() }, primary = true)
             Spacer(Modifier.weight(1f))
             PillButton("Audio", { onPanel(PlayerPanel.AUDIO) }, Modifier.focusRequester(audioButton), icon = CinemaIcons.Audio)
+            PillButton("Subtitles", { onPanel(PlayerPanel.SUBTITLES) }, Modifier.focusRequester(subtitleButton), icon = CinemaIcons.Subtitles)
             PillButton("Info", { onPanel(PlayerPanel.INFO) }, Modifier.focusRequester(infoButton), icon = CinemaIcons.Info)
-            PillButton("", { vm.back() }, icon = CinemaIcons.Stop)
         }
         Text(
             "Timeline: Left / Right to move (hold to go faster), OK to jump there, Back to cancel.",
@@ -589,5 +606,27 @@ private fun AudioPanel(vm: AppViewModel, onDone: () -> Unit, modifier: Modifier)
             FocusButton("+10 ms", { vm.adjustAudioDelay(10) })
             if (delayMs != 0) FocusButton("Reset", { vm.adjustAudioDelay(-delayMs) })
         }
+    }
+}
+
+/** Subtitles: off or one of the film's tracks (from Plex, the choice is saved there too). */
+@Composable
+private fun SubtitlePanel(vm: AppViewModel, onDone: () -> Unit, modifier: Modifier) {
+    val options by vm.subtitleOptions.collectAsState()
+    val choice by vm.subtitleChoice.collectAsState()
+    val notice by vm.subtitleNotice.collectAsState()
+    val first = remember { FocusRequester() }
+    InitialFocus(first, Unit)
+    SidePanel("Subtitles", modifier.focusProperties { exit = { FocusRequester.Cancel } }.focusGroup()) {
+        var taken = false
+        fun mod(sel: Boolean): Modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)
+            .then(if (sel && !taken) { taken = true; Modifier.focusRequester(first) } else Modifier)
+        FocusButton("Off", { vm.chooseSubtitle(null); onDone() }, mod(choice == null), selected = choice == null)
+        options.forEach { o ->
+            val sel = o.id == choice?.id
+            FocusButton("${o.label}  ·  ${o.detail}", { vm.chooseSubtitle(o); onDone() }, mod(sel), selected = sel)
+        }
+        if (options.isEmpty()) InfoNote("This file has no subtitles.", Palette.Muted)
+        notice?.let { InfoNote(it, if (it.startsWith("Loading")) Palette.Muted else Palette.Warn) }
     }
 }

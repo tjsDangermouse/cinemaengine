@@ -75,7 +75,10 @@ CXX="$TC/bin/${TRIPLE}${API_LEVEL}-clang++"
 # for H.264/HEVC files is reported correctly. Video decoding uses MediaCodec, never FFmpeg.
 DEMUXERS="matroska,mov,mpegts,mpegps,avi,ac3,eac3,truehd,mlp,dts,dtshd,aac,wav,w64,flac,mp3,ogg"
 DECODERS="aac,aac_latm,ac3,eac3,truehd,mlp,dca,flac,mp3,opus,vorbis,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be,pcm_s32le,pcm_f32le,pcm_bluray,pcm_dvd"
-PARSERS="aac,aac_latm,ac3,dca,mlp,flac,mpegaudio,opus,vorbis,h264,hevc,av1,vp9,mpeg4video"
+# Subtitles, drawn by the app: text (SRT, ASS/SSA, MP4 timed text, WebVTT) and Blu-ray/DVD/DVB
+# pictures. All LGPL (the ass decoder only parses; it doesn't need libass).
+DECODERS="$DECODERS,subrip,srt,ass,ssa,movtext,webvtt,text,pgssub,dvdsub,dvbsub"
+PARSERS="aac,aac_latm,ac3,dca,mlp,flac,mpegaudio,opus,vorbis,h264,hevc,av1,vp9,mpeg4video,dvdsub,dvbsub"
 BSFS="dca_core,truehd_core,h264_mp4toannexb,hevc_mp4toannexb"
 
 cd "$SRC"

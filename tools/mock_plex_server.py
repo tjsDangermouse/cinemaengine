@@ -98,6 +98,7 @@ class Library:
         self.real = []    # ratingKeys of films with sidecar metadata
         self.items = {}   # ratingKey -> metadata dict (full)
         self.parts = {}   # part id -> (path, advertised size)
+        self.sub_files = {}  # stream id -> path of a subtitle file beside the film
         self.films, self.episodes = [], []
         next_part = 9000
         for i, f in enumerate(files):
@@ -198,6 +199,18 @@ class Library:
             else:
                 continue
             streams.append(base)
+        # Subtitle files beside the film (<name>.<lang>.srt|vtt|ass), as Plex lists them: no index,
+        # a key under /library/streams.
+        stem = fname.rsplit(".", 1)[0]
+        for side in sorted(os.listdir(self.media)):
+            parts = side.split(".")
+            if len(parts) == 3 and parts[0] == stem and parts[2] in ("srt", "vtt", "ass", "ssa"):
+                sid += 1
+                lang, ext = parts[1], parts[2]
+                streams.append({"id": sid, "streamType": 3, "codec": ext, "key": f"/library/streams/{sid}",
+                                "language": lang, "languageCode": lang, "title": "",
+                                "displayTitle": f"{lang} ({ext.upper()} External)", "extendedDisplayTitle": f"{lang} ({ext.upper()} External)"})
+                self.sub_files[sid] = os.path.join(self.media, side)
         audio = [s for s in streams if s["streamType"] == 2]
         if audio:
             (next((s for s in audio if s.get("default")), audio[0]))["selected"] = True
@@ -390,6 +403,19 @@ def make_handler(lib, token):
                     progress.pop(rk, None)
                 log("INFO", f"{path[3:].upper()} {rk}")
                 return self.send_json({})
+            m = re.match(r"^/library/streams/(\d+)$", path)
+            if m and int(m.group(1)) in lib.sub_files:
+                if u.query:
+                    log("ERROR", f"SUBTITLE FILE asked with parameters ({u.query}): the app must fetch the file as stored")
+                with open(lib.sub_files[int(m.group(1))], "rb") as fh:
+                    body = fh.read()
+                log("INFO", f"SUBTITLE FILE {os.path.basename(lib.sub_files[int(m.group(1))])} ({len(body)} bytes)")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
             m = re.match(r"^/library/parts/(\d+)/\d+/file\.\w+$", path)
             if m and int(m.group(1)) in lib.parts:
                 return self.serve_file(*lib.parts[int(m.group(1))])
@@ -466,7 +492,12 @@ def main():
     ap.add_argument("--token", default=None, help="require this X-Plex-Token header")
     ap.add_argument("--gdm", action="store_true", help="answer GDM discovery on UDP 32414")
     ap.add_argument("--demo", action="store_true", help="only the films in the folder: no traps, filler or mock show (for judging the UI)")
+    ap.add_argument("--machine-id", default=None, help="server identity, to run a second mock beside the first (the app merges servers with the same id)")
+    ap.add_argument("--name", default=None, help="server name shown in the app")
     a = ap.parse_args()
+    global MACHINE_ID, NAME
+    MACHINE_ID = a.machine_id or MACHINE_ID
+    NAME = a.name or NAME
     lib = Library(a.media, demo=a.demo)
     if a.gdm:
         threading.Thread(target=gdm_responder, args=(a.port,), daemon=True).start()

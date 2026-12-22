@@ -7,6 +7,7 @@ import dev.cinemaengine.engine.diagnostics.DiagnosticsLog
 import dev.cinemaengine.engine.diagnostics.FailureCategory
 import dev.cinemaengine.engine.diagnostics.PlaybackFailure
 import dev.cinemaengine.engine.nativebridge.NativeBridge
+import dev.cinemaengine.engine.subtitle.SubtitleEngine
 import dev.cinemaengine.engine.video.VideoEngine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -61,6 +62,19 @@ class PlaybackController(
 
     @Volatile var video: VideoEngine? = null
         private set
+
+    /** The film's subtitles; drawn by the screen against [subtitleClockUs]. */
+    val subtitles = SubtitleEngine(session)
+
+    /**
+     * The time the subtitles are drawn for: the picture's clock (audio plus the user's delay), and
+     * the last position while paused, so a line stays up when the film is paused. -1 = none.
+     */
+    fun subtitleClockUs(): Long {
+        val c = presentationClockUs()
+        if (c >= 0) return c
+        return if (audio.status.value.state == AudioEngine.State.PAUSED && positionUs >= 0) positionUs + audioDelayUs else -1
+    }
 
     /** Positive = sound later relative to the picture (the picture is shown earlier against the audio clock). */
     @Volatile var audioDelayUs: Long = 0
@@ -184,6 +198,7 @@ class PlaybackController(
         released = true
         watchJob?.cancel()
         watchJob = null
+        subtitles.release()
         video?.release()
         video = null
         audio.stop()

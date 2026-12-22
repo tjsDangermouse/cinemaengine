@@ -68,6 +68,14 @@ object NativeBridge {
      * before it. [accurate]: audio packets before the target are dropped, so audio starts there.
      */
     external fun seek(handle: Long, positionUs: Long, accurate: Boolean): Boolean
+    /** Opens the decoder for subtitle stream [streamIndex] (-1 = off). Returns JSON {ok, error, codec, bitmap}. */
+    external fun selectSubtitle(handle: Long, streamIndex: Int): String
+    /** Waits up to [timeoutMs] for the next subtitle: 1 = a cue (see [lastSubtitle]), 0 = none from that packet, else a READ_* code. */
+    external fun readSubtitle(handle: Long, timeoutMs: Int): Int
+    /** The last cue: JSON {generation, startUs, endUs, canvasW, canvasH, rects: [{text} | {x, y, w, h}]}. */
+    external fun lastSubtitle(handle: Long): String
+    /** Copies picture rect [rect] of the last cue into [out] as ARGB (w * h values). */
+    external fun lastSubtitleBitmap(handle: Long, rect: Int, out: IntArray): Boolean
     external fun stats(handle: Long): String
     external fun abort(handle: Long)
     external fun close(handle: Long)

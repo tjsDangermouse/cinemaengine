@@ -48,6 +48,9 @@ import dev.cinemaengine.ui.TechTile
 
 private enum class Page { MAIN, AUDIO, SUBTITLES, VERSION, PART }
 
+/** Which page the panel opens on: Home's Audio and Subtitles icons go straight to their list. */
+enum class FilmPanelStart { DETAILS, AUDIO, SUBTITLES }
+
 private fun clock(ms: Long): String {
     val s = ms / 1000
     return if (s >= 3600) "%d:%02d:%02d".format(s / 3600, (s / 60) % 60, s % 60) else "%d:%02d".format(s / 60, s % 60)
@@ -59,31 +62,41 @@ private fun clock(ms: Long): String {
  * watched state and the audio test bench. Back goes up one page, then closes; focus stays inside.
  */
 @Composable
-fun FilmDetailsPanel(vm: AppViewModel, item: PlexItem, startOnAudio: Boolean = false, onClose: () -> Unit) {
+fun FilmDetailsPanel(vm: AppViewModel, item: PlexItem, start: FilmPanelStart = FilmPanelStart.DETAILS, onClose: () -> Unit) {
     val details by vm.plex.details.collectAsState()
     val opening by vm.opening.collectAsState()
     val rk = item.ratingKey
     LaunchedEffect(rk) { vm.plex.prefetchDetail(item) }
     val st = details[rk]
-    // Home's Audio button opens straight on the Audio page: there, a choice or Back closes the panel.
-    val home = if (startOnAudio) Page.AUDIO else Page.MAIN
-    var page by remember(rk, startOnAudio) { mutableStateOf(home) }
+    // Home's Audio and Subtitles icons open straight on their page: there, a choice or Back closes the panel.
+    val home = when (start) {
+        FilmPanelStart.AUDIO -> Page.AUDIO
+        FilmPanelStart.SUBTITLES -> Page.SUBTITLES
+        FilmPanelStart.DETAILS -> Page.MAIN
+    }
+    val direct = start != FilmPanelStart.DETAILS
+    var page by remember(rk, start) { mutableStateOf(home) }
+    fun chosen() { if (direct) onClose() else page = Page.MAIN }
     fun up() { if (page != home) page = home else onClose() }
     BackHandler { up() }
     val first = remember(rk, page) { FocusRequester() }
     InitialFocus(first, rk, page, st?.full)
 
+    // From Home's Audio and Subtitles icons only the list shows, in a narrower panel with the film
+    // page dimmed beside it; the full Details panel adds the file's facts on the left.
     Box(
         Modifier.fillMaxSize().background(
-            Brush.horizontalGradient(0f to Palette.Background.copy(alpha = 0.9f), 0.2f to Palette.Background.copy(alpha = 0.97f)),
+            if (direct) Brush.horizontalGradient(0f to Palette.Background.copy(alpha = 0.35f), 0.55f to Palette.Background.copy(alpha = 0.97f))
+            else Brush.horizontalGradient(0f to Palette.Background.copy(alpha = 0.9f), 0.2f to Palette.Background.copy(alpha = 0.97f)),
         ),
     ) {
         Row(
-            Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(780.dp).padding(start = 8.dp, end = 40.dp, top = 40.dp, bottom = 28.dp),
+            Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(if (direct) 420.dp else 780.dp)
+                .padding(start = 8.dp, end = 40.dp, top = 40.dp, bottom = 28.dp),
             horizontalArrangement = Arrangement.spacedBy(32.dp),
         ) {
             // ---- facts
-            Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+            if (!direct) Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
                 Text(item.title, fontSize = 28.sp, lineHeight = 33.sp, fontWeight = FontWeight.Bold, color = Palette.Text, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 val tech = techLine(st?.takeIf { it.full }, item.media.firstOrNull())
                 if (tech.isNotEmpty()) Text(tech, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = Palette.TechLine, modifier = Modifier.padding(top = 2.dp))
@@ -99,7 +112,7 @@ fun FilmDetailsPanel(vm: AppViewModel, item: PlexItem, startOnAudio: Boolean = f
             }
             // ---- choices
             Column(
-                Modifier.width(320.dp).fillMaxHeight().verticalScroll(rememberScrollState())
+                Modifier.width(if (direct) 372.dp else 320.dp).fillMaxHeight().verticalScroll(rememberScrollState())
                     .focusProperties { exit = { FocusRequester.Cancel } }.focusGroup(),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -151,20 +164,27 @@ fun FilmDetailsPanel(vm: AppViewModel, item: PlexItem, startOnAudio: Boolean = f
                     } else part.audio.forEach { a ->
                         val sel = a.id == full.audio?.id
                         OptionRow(
-                            a.label, { vm.plex.chooseAudio(rk, a); if (startOnAudio) onClose() else page = Page.MAIN }, firstMod(sel), selected = sel,
+                            a.label, { vm.plex.chooseAudio(rk, a); chosen() }, firstMod(sel), selected = sel,
                             subtitle = listOfNotNull(
                                 a.audioFormat, a.bitrateKbps?.let { "$it kb/s" },
                                 if (a.mentionsAtmos) "Atmos named by Plex" else null, if (a.mentionsDtsX) "DTS:X named by Plex" else null,
                             ).joinToString("  ·  "),
                         )
                     }
-                    Page.SUBTITLES -> {
-                        Text("Saved to Plex for its other apps. CinemaEngine doesn't show subtitles yet.", fontSize = 12.sp, color = Palette.Warn)
-                        OptionRow("Off", { vm.plex.chooseSubtitle(rk, null); page = Page.MAIN }, firstMod(full?.subtitle == null), selected = full?.subtitle == null)
-                        part?.subtitles?.forEach { t ->
+                    Page.SUBTITLES -> if (part == null) {
+                        // Something focusable while the tracks load, so the remote stays in the panel.
+                        OptionRow(
+                            if (st?.error != null) "Could not load the subtitles" else "Loading the subtitles…", { up() }, firstMod(),
+                            subtitle = st?.error,
+                        )
+                    } else {
+                        Text("Shown when the film plays, and saved to Plex for its other apps.", fontSize = 12.sp, color = Palette.Muted)
+                        OptionRow("Off", { vm.plex.chooseSubtitle(rk, null); chosen() }, firstMod(full.subtitle == null), selected = full.subtitle == null)
+                        if (part.subtitles.isEmpty()) Text("This film has no subtitles.", fontSize = 13.sp, color = Palette.Muted)
+                        part.subtitles.forEach { t ->
                             val sel = t.id == full.subtitle?.id
                             OptionRow(
-                                t.label, { vm.plex.chooseSubtitle(rk, t); page = Page.MAIN }, firstMod(sel), selected = sel,
+                                t.label, { vm.plex.chooseSubtitle(rk, t); chosen() }, firstMod(sel), selected = sel,
                                 subtitle = listOfNotNull(t.codec.uppercase(), if (t.forced) "forced" else null, if (t.index == null) "external file" else null).joinToString("  ·  "),
                             )
                         }

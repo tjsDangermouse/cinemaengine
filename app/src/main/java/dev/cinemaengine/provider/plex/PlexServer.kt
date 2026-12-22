@@ -104,6 +104,15 @@ class PlexServer(
         )
     }
 
+    /**
+     * The bytes of a subtitle file kept beside the film, as stored (no conversion). The token
+     * travels as a header to this server only. Refused for anything but `/library/streams/<id>`.
+     */
+    fun subtitleFile(stream: PlexStream, maxBytes: Int = 8 * 1024 * 1024): ByteArray {
+        PlexSubtitleUrl.problem(stream.key)?.let { throw IllegalArgumentException(it) }
+        return PlexHttp.request("GET", baseUrl + stream.key, headers + ("Accept" to "*/*"), maxBytes = maxBytes).body
+    }
+
     /** Artwork bytes from the image's own URL (no image transcoding). The token goes only to this server. */
     fun imageBytes(path: String, maxBytes: Int = 8 * 1024 * 1024): ByteArray {
         val absolute = path.startsWith("http://", true) || path.startsWith("https://", true)

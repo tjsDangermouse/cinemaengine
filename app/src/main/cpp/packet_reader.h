@@ -3,6 +3,7 @@
 
 #include <condition_variable>
 #include <deque>
+#include <map>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -36,6 +37,18 @@ public:
     // Returns false (with err) if the reader could not be stopped or the reposition failed.
     bool select(int audioIndex, int videoIndex, std::string& err);
     int audioIndex() const { return audio_; }
+
+    // The subtitle stream whose packets takeSubtitle() returns (-1 = none). Every subtitle
+    // stream's packets are kept in small queues of their own (never holding the reader back),
+    // from a little behind the playing position up to the read-ahead, so a track chosen mid-film
+    // shows its lines at once instead of after the read-ahead has played out.
+    void setSubtitle(int streamIndex);
+    // Waits up to timeoutMs for the next subtitle packet. Never starts the reader (audio and video
+    // drive reading). generation: changes with every seek or reposition, so cues from before a
+    // jump can be dropped.
+    int takeSubtitle(AVPacket* out, int timeoutMs, int64_t& generation);
+    static constexpr int64_t kSubtitleLimitBytes = 32LL * 1024 * 1024;  // all subtitle queues together
+    static constexpr int64_t kSubtitleKeepBehindUs = 10LL * 1000 * 1000;
     int videoIndex() const { return video_; }
 
     // Waits up to timeoutMs for the next packet of streamIndex (which must be selected).
@@ -74,6 +87,12 @@ private:
     JavaVM* vm_;
     int audio_ = -1;
     int video_ = -1;
+    int sub_ = -1;
+    int64_t generation_ = 0;
+    std::map<int, Queue> subQs_;  // by stream index, every subtitle stream
+    int64_t subBytes_ = 0;
+    int64_t subDropped_ = 0;
+    void pruneSubtitlesLocked();
 
     mutable std::mutex mutex_;
     std::condition_variable dataCv_;   // consumers wait for packets

@@ -17,6 +17,7 @@ data class MediaInfo(
     val audio: List<AudioStreamInfo>,
     val video: List<VideoStreamInfo>,
     val subtitleCount: Int,
+    val subtitles: List<SubtitleStreamInfo> = emptyList(),
     val attachmentCount: Int,
     val rawJson: String,
 ) {
@@ -27,6 +28,7 @@ data class MediaInfo(
             val audio = mutableListOf<AudioStreamInfo>()
             val video = mutableListOf<VideoStreamInfo>()
             var subs = 0
+            val subtitles = mutableListOf<SubtitleStreamInfo>()
             var attachments = 0
             if (streams != null) {
                 for (i in 0 until streams.length()) {
@@ -34,7 +36,7 @@ data class MediaInfo(
                     when (s.optString("type")) {
                         "audio" -> audio += AudioStreamInfo.from(s)
                         "video" -> if (!s.optBoolean("attachedPicture")) video += VideoStreamInfo.from(s) else attachments++
-                        "subtitle" -> subs++
+                        "subtitle" -> { subs++; subtitles += SubtitleStreamInfo.from(s) }
                         "attachment" -> attachments++
                     }
                 }
@@ -52,6 +54,7 @@ data class MediaInfo(
                 audio = audio,
                 video = video,
                 subtitleCount = subs,
+                subtitles = subtitles,
                 attachmentCount = attachments,
                 rawJson = json,
             )
@@ -189,5 +192,46 @@ data class VideoStreamInfo(
                 hdr10Metadata = s.optBoolean("masteringDisplayMetadata"),
             )
         }
+    }
+}
+
+/** A subtitle stream in the file, as FFmpeg reports it. */
+data class SubtitleStreamInfo(
+    val index: Int,
+    val codec: String,
+    val language: String,
+    val title: String,
+    val isDefault: Boolean,
+    val forced: Boolean,
+) {
+    /** Blu-ray, DVD and DVB subtitles are pictures; the rest are text. */
+    val isPicture: Boolean get() = codec in setOf("hdmv_pgs_subtitle", "dvd_subtitle", "dvb_subtitle", "xsub")
+
+    val formatName: String get() = when (codec) {
+        "subrip", "srt" -> "SRT"
+        "ass", "ssa" -> "ASS"
+        "mov_text" -> "MP4 text"
+        "webvtt" -> "WebVTT"
+        "hdmv_pgs_subtitle" -> "PGS"
+        "dvd_subtitle" -> "VobSub"
+        "dvb_subtitle" -> "DVB"
+        else -> codec.uppercase()
+    }
+
+    val label: String get() = buildString {
+        append(title.ifEmpty { language.takeIf { it.isNotEmpty() && it != "und" } ?: "Track #$index" })
+        if (title.isNotEmpty() && language.isNotEmpty() && language != "und") append(" [$language]")
+        if (forced) append(" (forced)")
+    }
+
+    companion object {
+        fun from(o: JSONObject) = SubtitleStreamInfo(
+            index = o.optInt("index"),
+            codec = o.optString("codec"),
+            language = o.optString("language"),
+            title = o.optString("title"),
+            isDefault = o.optBoolean("default"),
+            forced = o.optBoolean("forced"),
+        )
     }
 }

@@ -10,6 +10,7 @@
 #include "audio_packetizers.h"
 #include "demux_engine.h"
 #include "packet_reader.h"
+#include "subtitle_decoder.h"
 
 enum class OutputMode : int { Raw = 0, Iec61937 = 1, Pcm = 2 };
 
@@ -69,12 +70,14 @@ public:
     std::string lastError() const;
     std::string statsJson() const;
     void abort() { reader_->abort(); }
+    SubtitleDecoder& subtitles() { return *subtitles_; }
 
 private:
     void setError(const std::string& e);
 
     std::unique_ptr<DemuxEngine> demux_;
     std::unique_ptr<PacketReader> reader_;
+    std::unique_ptr<SubtitleDecoder> subtitles_;
     AVPacket* videoPkt_ = nullptr;
     AVBSFContext* videoBsf_ = nullptr;  // h264/hevc_mp4toannexb: length-prefixed (MKV/MP4) -> Annex-B
     // HEVC packets are converted here, not by hevc_mp4toannexb (which still provides the csd).

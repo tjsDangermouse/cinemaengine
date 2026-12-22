@@ -155,6 +155,33 @@ JNIEXPORT jstring JNICALL FN(stats)(JNIEnv* env, jobject, jlong h) {
     return toJ(env, fromHandle(h)->statsJson());
 }
 
+JNIEXPORT jstring JNICALL FN(selectSubtitle)(JNIEnv* env, jobject, jlong h, jint streamIndex) {
+    return toJ(env, fromHandle(h)->subtitles().select(streamIndex));
+}
+
+// 1 = a cue (see lastSubtitle), 0 = a packet that made none, else a READ_* code.
+JNIEXPORT jint JNICALL FN(readSubtitle)(JNIEnv*, jobject, jlong h, jint timeoutMs) {
+    int r = fromHandle(h)->subtitles().read(timeoutMs);
+    if (r >= 0) return r;
+    if (r == PacketReader::kTimeout) return kReadWouldBlock;
+    if (r == PacketReader::kAborted) return kReadAborted;
+    if (r == AVERROR_EOF) return kReadEof;
+    return kReadError;
+}
+
+JNIEXPORT jstring JNICALL FN(lastSubtitle)(JNIEnv* env, jobject, jlong h) {
+    return toJ(env, fromHandle(h)->subtitles().lastCueJson());
+}
+
+JNIEXPORT jboolean JNICALL FN(lastSubtitleBitmap)(JNIEnv* env, jobject, jlong h, jint rect, jintArray out) {
+    jsize n = env->GetArrayLength(out);
+    jint* dst = env->GetIntArrayElements(out, nullptr);
+    if (!dst) return JNI_FALSE;
+    bool ok = fromHandle(h)->subtitles().lastCueBitmap(rect, reinterpret_cast<uint32_t*>(dst), n);
+    env->ReleaseIntArrayElements(out, dst, ok ? 0 : JNI_ABORT);
+    return ok ? JNI_TRUE : JNI_FALSE;
+}
+
 JNIEXPORT void JNICALL FN(abort)(JNIEnv*, jobject, jlong h) { fromHandle(h)->abort(); }
 
 JNIEXPORT void JNICALL FN(close)(JNIEnv*, jobject, jlong h) { delete fromHandle(h); }

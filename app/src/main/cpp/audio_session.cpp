@@ -20,11 +20,13 @@ bool st_is_truehd(DemuxEngine* d, int index) {
 
 AudioSession::AudioSession(std::unique_ptr<DemuxEngine> demux, JavaVM* vm) : demux_(std::move(demux)) {
     reader_ = std::make_unique<PacketReader>(*demux_, vm);
+    subtitles_ = std::make_unique<SubtitleDecoder>(*demux_, *reader_);
     pkt_ = av_packet_alloc();
     videoPkt_ = av_packet_alloc();
 }
 
 AudioSession::~AudioSession() {
+    subtitles_.reset();
     reader_.reset();  // joins the reader thread before the demuxer goes away
     av_bsf_free(&videoBsf_);
     av_packet_free(&pkt_);
@@ -217,6 +219,7 @@ std::string AudioSession::statsJson() const {
         }
     }
     j.kvRaw("reader", reader_->statsJson());
+    j.kvRaw("subtitles", subtitles_->statsJson());
     // Packetizer-specific counters are read without the session mutex; they are
     // only written on the playback thread and read approximately for display.
     if (auto* raw = dynamic_cast<RawPacketizer*>(packetizer_.get())) {

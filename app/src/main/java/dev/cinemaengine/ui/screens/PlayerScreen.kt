@@ -6,6 +6,9 @@ import android.view.SurfaceHolder
 import android.view.SurfaceView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -94,9 +97,28 @@ fun PlayerScreen(vm: AppViewModel) {
     val overlay = now - lastKeyMs < OVERLAY_MS || status.state != AudioEngine.State.PLAYING || failure != null || phase != null
     val playPause = remember { FocusRequester() }
     InitialFocus(playPause, overlay)
+    // While the controls are hidden nothing else on screen can take focus, and without a focused
+    // node the remote's keys reach nobody: the screen itself holds focus then.
+    val root = remember { FocusRequester() }
+    LaunchedEffect(overlay, panel) {
+        if (!overlay && panel != PlayerPanel.AUDIO) {
+            androidx.compose.runtime.withFrameNanos { }
+            runCatching { root.requestFocus() }
+        }
+    }
 
     Box(
-        Modifier.fillMaxSize().background(Color.Black).onPreviewKeyEvent { ev ->
+        Modifier.fillMaxSize().background(Color.Black)
+            // A click or tap on the picture shows the controls too (the emulator's mouse).
+            .pointerInput(Unit) {
+                detectTapGestures {
+                    lastKeyMs = System.currentTimeMillis()
+                    now = lastKeyMs
+                }
+            }
+            .focusRequester(root)
+            .focusable()
+            .onPreviewKeyEvent { ev ->
             if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
             val hidden = !overlay
             lastKeyMs = System.currentTimeMillis()

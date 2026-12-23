@@ -290,7 +290,7 @@ fun InitialFocus(requester: androidx.compose.ui.focus.FocusRequester, vararg key
 
 /**
  * The loading ring: a gold arc (the logo's "Engine" gold) turning round a faint track, no text.
- * Shown on black while a film opens and until its first picture.
+ * Shown on black while a film opens, and over the held frame while the player seeks or buffers.
  */
 @Composable
 fun LoadingRing(modifier: Modifier = Modifier) {

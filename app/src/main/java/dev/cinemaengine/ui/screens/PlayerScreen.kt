@@ -72,8 +72,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private const val OVERLAY_MS = 6000L
-/** Longest the start stays covered by the loading ring before the player shows what it is waiting for. */
-private const val START_COVER_MS = 30_000L
+/** How long the player must have been waiting before the ring appears, so quick seeks show nothing. */
+private const val RING_DELAY_MS = 600L
 
 /** The panel open over the film, if any. */
 private enum class PlayerPanel {
@@ -112,14 +112,14 @@ fun PlayerScreen(vm: AppViewModel) {
     // Back hides the controls, even while paused; any other key brings them back.
     var dismissed by remember { mutableStateOf(false) }
     // The start is covered (black, the gold ring, no text) until the first picture is up and the
-    // sound has started, or something fails. It lifts after START_COVER_MS anyway, so a start
-    // that hangs shows what it is waiting for. Seeks and buffering later show their usual text.
-    val openedAtMs = remember { System.currentTimeMillis() }
+    // sound has started, or something fails. Every wait in the engine is bounded and ends in a
+    // failure, so the cover can't stay up for ever. Seeks and buffering show the same ring over
+    // the held frame. Only failures are shown as text.
     var started by remember { mutableStateOf(false) }
     val hasVideo = session?.info?.video?.isNotEmpty() == true
     val firstPicture = !hasVideo || (video?.framesRendered ?: 0) > 0
-    val ready = failure != null || now - openedAtMs > START_COVER_MS ||
-        (firstPicture && phase == null && status.state == AudioEngine.State.PLAYING)
+    val ready = failure != null ||
+        (firstPicture && phase == null && (status.state == AudioEngine.State.PLAYING || paused))
     LaunchedEffect(ready) {
         if (ready && !started) {
             started = true
@@ -127,7 +127,7 @@ fun PlayerScreen(vm: AppViewModel) {
             if (failure == null) lastKeyMs = 0
         }
     }
-    val overlay = started && (failure != null || (!dismissed && (now - lastKeyMs < OVERLAY_MS || status.state != AudioEngine.State.PLAYING || phase != null)))
+    val overlay = started && (failure != null || (!dismissed && (now - lastKeyMs < OVERLAY_MS || paused)))
     val playPause = remember { FocusRequester() }
     val audioButton = remember { FocusRequester() }
     val subtitleButton = remember { FocusRequester() }
@@ -280,21 +280,23 @@ fun PlayerScreen(vm: AppViewModel) {
             controlsShowing = overlay || panel?.choice == true,
         )
 
-        // What the player is waiting for, in the middle of the screen.
-        val waiting = phase ?: when (status.state) {
-            AudioEngine.State.BUFFERING -> "Buffering…  ${(now - status.bufferingSinceMs).coerceAtLeast(0) / 1000} of ${AudioEngine.STARVATION_LIMIT_MS / 1000} s" +
-                status.bufferingDetail.takeIf { it.isNotEmpty() }?.let { "\n$it" }.orEmpty()
-            AudioEngine.State.STARTING, AudioEngine.State.IDLE -> if (failure == null) "Starting…" else null
-            else -> null
+        // While the player waits (seeking, buffering, restarting the sound), the gold ring turns
+        // over the held frame once the wait has lasted RING_DELAY_MS. No text: only failures are
+        // shown as text.
+        val waiting = failure == null && (phase != null || status.state == AudioEngine.State.BUFFERING ||
+            status.state == AudioEngine.State.STARTING || status.state == AudioEngine.State.IDLE)
+        var showRing by remember { mutableStateOf(false) }
+        LaunchedEffect(waiting) {
+            showRing = false
+            if (waiting) {
+                delay(RING_DELAY_MS)
+                showRing = true
+            }
         }
         if (!started) {
             Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) { LoadingRing() }
-        } else if (waiting != null && failure == null) {
-            Text(
-                waiting, fontSize = 18.sp, color = Palette.Text,
-                modifier = Modifier.align(Alignment.Center)
-                    .background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(10.dp)).padding(horizontal = 22.dp, vertical = 12.dp),
-            )
+        } else if (waiting && showRing) {
+            LoadingRing(Modifier.align(Alignment.Center))
         }
 
         // The Info panel stays up while the controls hide again, so it can be read over the film.
@@ -374,13 +376,9 @@ private fun TransportOverlay(
         Row(Modifier.fillMaxWidth().padding(top = 6.dp)) {
             Text(formatClock(posUs), fontSize = 13.sp, color = Palette.Text.copy(alpha = 0.8f))
             Spacer(Modifier.weight(1f))
-            val state = when {
-                status.rebuffers > 0 -> "rebuffered ${status.rebuffers}×   ·   "
-                else -> ""
-            }
             Text(
-                state + if (durUs > 0) "−" + formatClock((durUs - posUs).coerceAtLeast(0)) else "",
-                fontSize = 13.sp, color = if (status.rebuffers > 0) Palette.Warn else Palette.Text.copy(alpha = 0.8f),
+                if (durUs > 0) "−" + formatClock((durUs - posUs).coerceAtLeast(0)) else "",
+                fontSize = 13.sp, color = Palette.Text.copy(alpha = 0.8f),
             )
         }
         failure?.let {
@@ -409,10 +407,6 @@ private fun TransportOverlay(
             PillButton("", { onPanel(PlayerPanel.SUBTITLES) }, Modifier.focusRequester(subtitleButton), icon = CinemaIcons.Subtitles, compact = true, description = "Subtitles")
             PillButton("", { onPanel(PlayerPanel.INFO) }, Modifier.focusRequester(infoButton), icon = CinemaIcons.Info, compact = true, description = "Info")
         }
-        Text(
-            "Timeline: Left / Right to move (hold to go faster), OK to jump there, Back to cancel.",
-            fontSize = 12.sp, color = Palette.Muted.copy(alpha = 0.8f), modifier = Modifier.padding(top = 12.dp),
-        )
     }
 }
 

@@ -60,7 +60,7 @@ fun rememberNow(active: Boolean): Long {
 private enum class SettingsGroup { PLAYBACK, DISPLAY, PLEX, DLNA, DIAGNOSTICS, ABOUT }
 
 /** The playback settings, for the explanation shown beside the list. */
-private enum class PlaybackSetting { FRAME_RATE, RESOLUTION, AUDIO_DELAY }
+private enum class PlaybackSetting { FRAME_RATE, RESOLUTION, AUDIO_DELAY, CLEAN_EDGES }
 
 /**
  * Settings: playback options (on/off and values), Plex account and servers, DLNA servers, and
@@ -80,6 +80,7 @@ fun SettingsScreen(vm: AppViewModel) {
     val matchRate by vm.matchFrameRate.collectAsState()
     val matchRes by vm.matchResolution.collectAsState()
     val delayMs by vm.audioDelayMs.collectAsState()
+    val cleanEdges by vm.cleanBitstreamEdges.collectAsState()
     val clock24h by vm.clock24h.collectAsState()
     val first = remember { FocusRequester() }
     InitialFocus(first, Unit)
@@ -113,6 +114,10 @@ fun SettingsScreen(vm: AppViewModel) {
                     "${if (delayMs > 0) "+" else ""}$delayMs ms",
                     onStep = { vm.adjustAudioDelay(it * AUDIO_DELAY_STEP_MS) }, onOk = { vm.adjustAudioDelay(-delayMs) },
                     modifier = row.explains(PlaybackSetting.AUDIO_DELAY),
+                )
+                SettingToggle(
+                    "Clean start and stop", "Bitstream silence around Dolby and DTS sound, so the receiver doesn't click",
+                    cleanEdges, vm::setCleanBitstreamEdges, row.explains(PlaybackSetting.CLEAN_EDGES),
                 )
             }
 
@@ -239,6 +244,12 @@ private fun PlaybackHelp(s: PlaybackSetting) {
             SectionTitle("Audio delay")
             Note("Lip-sync adjustment, in steps of $AUDIO_DELAY_STEP_MS ms, up to ±1000 ms. Positive: the sound plays later than the picture.", Palette.Text)
             Note("Kept between films. Also in the Player's Audio panel, to adjust while watching.")
+        }
+        PlaybackSetting.CLEAN_EDGES -> {
+            SectionTitle("Clean start and stop")
+            Note("For Dolby and DTS sent as a bitstream. Stopping a film lets the sound already on its way finish and ends it with a moment of silence the receiver understands, instead of cutting it mid-sound, which clicks as loud as the film was.", Palette.Text)
+            Note("Starting (and after a seek) begins with 0.2 s of the same silence. Leaving a film takes up to half a second longer.")
+            Note("Off: the sound is cut and started at once, as before.")
         }
     }
 }

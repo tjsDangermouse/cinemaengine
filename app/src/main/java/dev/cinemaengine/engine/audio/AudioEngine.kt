@@ -31,7 +31,31 @@ class AudioEngine(private val session: EngineSession) {
     companion object {
         /** Longest a rebuffer may take before playback fails with BUFFER_STARVATION. */
         const val STARVATION_LIMIT_MS = 30_000L
+        /** After a (re)start: log how the audio clock got its first value, or that it had none, by then. */
+        private const val CLOCK_START_LOG_MS = 3_000L
+        /** Mode B, [cleanBitstreamEdges]: bitstream silence before the film's sound at each (re)start. */
+        const val BITSTREAM_LEAD_IN_MS = 200
+        /** Mode B, [cleanBitstreamEdges]: bitstream silence after the film's sound when the film stops. */
+        const val BITSTREAM_END_MS = 200
+        /** Longest [endBitstreamCleanly] waits for the queued sound and the silence to be played. */
+        private const val BITSTREAM_END_TIMEOUT_MS = 1_500L
     }
+
+    /**
+     * Mode B (IEC 61937) only. Stopping used to pause the output in the middle of the sound and
+     * Fire OS then switched HDMI back to its own output: the receiver's sound jumped from the
+     * film's level to nothing, a click as loud as the film was. With this on, a film's stop first
+     * lets the queued sound finish and ends it with [BITSTREAM_END_MS] of pause bursts (bitstream
+     * silence; [endBitstreamCleanly]), and each (re)start begins with [BITSTREAM_LEAD_IN_MS] of
+     * them, so what Fire OS drops at the start of an output (~90 ms) is silence, not sound. Set by
+     * the app from the user's setting.
+     */
+    @Volatile var cleanBitstreamEdges: Boolean = true
+
+    /** Bytes of the last film burst written (Mode B): the length of the pause bursts. */
+    @Volatile private var lastBurstBytes = 0
+    /** Set by [endBitstreamCleanly]; the playback thread ends the sound and counts it down. */
+    @Volatile private var endRequest: java.util.concurrent.CountDownLatch? = null
 
     /** BUFFERING: the read-ahead ran dry; output is paused (clock stopped) until it has refilled. */
     enum class State { IDLE, STARTING, PLAYING, BUFFERING, PAUSED, STOPPED, ENDED, FAILED }
@@ -244,6 +268,7 @@ class AudioEngine(private val session: EngineSession) {
         running = true
         clock?.anchorPtsUs = -1
         clock?.resetPauses()
+        clockStartLogged = false
         update { it.copy(state = if (paused) State.PAUSED else State.PLAYING, failure = null, playingSinceMs = System.currentTimeMillis()) }
         thread = Thread({ playbackLoop(t, paused) }, "CinemaEngine-audio").also { it.start() }
     }
@@ -287,11 +312,85 @@ class AudioEngine(private val session: EngineSession) {
             fail(FailureCategory.NETWORK, "Source read was blocked and had to be aborted; reopen the source")
         }
         thread = null
+        // The thread may have finished a blocking write after the flush above, leaving the tail of
+        // a burst in the track: it would be the first thing played after the next start.
+        runCatching { t.flush() }
         bufferingSinceMs = 0L
         bufferingDetail = ""
         val st = _status.value.state
         if (st == State.PLAYING || st == State.PAUSED || st == State.BUFFERING) {
             update { it.copy(state = State.STOPPED) }
+        }
+    }
+
+    /**
+     * Before a film stops (Mode B, [cleanBitstreamEdges], while playing): the playback thread stops
+     * reading the film, lets what is queued play, adds [BITSTREAM_END_MS] of pause bursts and waits
+     * until they have been played, so the receiver's decoder ends quietly before the output is
+     * paused and Fire OS switches HDMI back. Blocks for up to [BITSTREAM_END_TIMEOUT_MS] (usually
+     * 0.3-0.5 s). Call [stop] or [release] afterwards: no more film sound is read.
+     */
+    fun endBitstreamCleanly() {
+        val plan = _status.value.plan ?: return
+        if (!cleanBitstreamEdges || plan.mode != ConcreteMode.IEC61937) return
+        if (_status.value.state != State.PLAYING || !running || thread?.isAlive != true) return
+        val done = java.util.concurrent.CountDownLatch(1)
+        endRequest = done
+        val started = System.currentTimeMillis()
+        if (!done.await(BITSTREAM_END_TIMEOUT_MS, java.util.concurrent.TimeUnit.MILLISECONDS)) {
+            DiagnosticsLog.w("audio", "Ending the bitstream took over $BITSTREAM_END_TIMEOUT_MS ms; stopping anyway")
+        } else {
+            DiagnosticsLog.i("audio", "Bitstream ended with silence", mapOf("ms" to System.currentTimeMillis() - started))
+        }
+        endRequest = null
+    }
+
+    /** Playback thread: writes [ms] of pause bursts after what is queued; returns the track frames written. */
+    private fun writePauseBursts(t: AudioTrack, plan: OutputPlan, ms: Int, bytesPerFrame: Long, atFrame: Long): Long {
+        val burstBytes = lastBurstBytes
+        val pause = Iec61937Pause.burst(burstBytes) ?: return 0
+        val count = Iec61937Pause.count(ms, burstBytes, plan.sampleRate, bytesPerFrame)
+        clock?.addPause(atFrame, count * (burstBytes / bytesPerFrame))
+        var frames = 0L
+        for (i in 0 until count) {
+            var off = 0
+            var zeroStreak = 0
+            while (off < pause.size && running) {
+                val w = t.write(pause, off, pause.size - off, AudioTrack.WRITE_BLOCKING)
+                if (w < 0) return frames
+                if (w == 0) {
+                    if (++zeroStreak > 200) return frames  // 1 s with no room: give up, bounded
+                    Thread.sleep(5)
+                    continue
+                }
+                zeroStreak = 0
+                off += w
+                frames += w / bytesPerFrame
+            }
+            if (!running) return frames
+        }
+        return frames
+    }
+
+    /**
+     * Playback thread, on [endRequest]: the silence after the film's sound, then waits until the
+     * output has presented everything written ([totalFrames]), by AudioTrack timestamps (the
+     * play-head position runs ahead of what is heard on Fire OS), bounded.
+     */
+    private fun endWithSilence(t: AudioTrack, plan: OutputPlan, bytesPerFrame: Long, totalFrames: Long, runStartedNs: Long) {
+        val frames = totalFrames + writePauseBursts(t, plan, BITSTREAM_END_MS, bytesPerFrame, totalFrames)
+        val deadline = System.nanoTime() + BITSTREAM_END_TIMEOUT_MS * 1_000_000L
+        val ts = android.media.AudioTimestamp()
+        // Without timestamps: the whole track buffer plus the HAL's own (~85 ms), after the last write.
+        val fallbackNs = System.nanoTime() + (t.bufferSizeInFrames.toLong() * 1_000_000_000L / plan.sampleRate) + 120_000_000L
+        while (running && System.nanoTime() < deadline) {
+            val now = System.nanoTime()
+            // A timestamp from before this run's flush can come back on Fire OS: only this run's count.
+            val presented = if (runCatching { t.getTimestamp(ts) }.getOrDefault(false) && ts.nanoTime >= runStartedNs) {
+                ts.framePosition + (now - ts.nanoTime).coerceAtLeast(0) * plan.sampleRate / 1_000_000_000L
+            } else -1L
+            if (presented >= frames || (presented < 0 && now >= fallbackNs)) break
+            Thread.sleep(5)
         }
     }
 
@@ -457,6 +556,13 @@ class AudioEngine(private val session: EngineSession) {
         val loopStartedNs = System.nanoTime()
         var lastLevelCheckNs = 0L
         while (running) {
+            endRequest?.let { done ->
+                // The film is stopping: no more film sound; end with silence, then idle until stop().
+                if (plan.mode == ConcreteMode.IEC61937 && lastBurstBytes > 0) endWithSilence(t, plan, bytesPerFrame, framesSinceStart, loopStartedNs)
+                done.countDown()
+                while (running) Thread.sleep(10)
+                return
+            }
             if (_status.value.state == State.PLAYING && videoStarved() && !rebuffer(t, "video")) return
             // Pause before the read-ahead runs dry, while the AudioTrack still holds ~250 ms: an
             // underrun first would let the clock run on without picture (frames dropped after it).
@@ -535,7 +641,16 @@ class AudioEngine(private val session: EngineSession) {
                 // Anchor on the first real unit; any pause written before it is subtracted by the clock.
                 clock?.anchorPtsUs = NativeBridge.lastChunkPtsUs(session.handle).coerceAtLeast(0)
                 firstUnit = false
+                if (plan.mode == ConcreteMode.IEC61937) {
+                    lastBurstBytes = n
+                    if (cleanBitstreamEdges && framesSinceStart == 0L) {
+                        framesSinceStart += writePauseBursts(t, plan, BITSTREAM_LEAD_IN_MS, bytesPerFrame, 0)
+                        if (!running) return
+                        clock?.framesWritten = framesSinceStart
+                    }
+                }
             }
+            if (!isPause && plan.mode == ConcreteMode.IEC61937) lastBurstBytes = n
             buffer.position(0)
             buffer.limit(n)
             var remaining = n
@@ -574,7 +689,25 @@ class AudioEngine(private val session: EngineSession) {
                 if (plan.mode != ConcreteMode.RAW) clock?.framesWritten = framesSinceStart
             }
             unitsWritten.incrementAndGet()
+            if (!clockStartLogged) clockStartLogged = logClockStart()
         }
+    }
+
+    @Volatile private var clockStartLogged = false
+
+    /** Once per (re)start: when the audio clock got its first real timestamp after play(), or that it fell back. True when logged. */
+    private fun logClockStart(): Boolean {
+        val c = clock ?: return true
+        val sincePlayMs = c.msSinceFirstPlay() ?: return false
+        val firstTsMs = c.firstTimestampMs
+        if (firstTsMs == null && sincePlayMs < CLOCK_START_LOG_MS) return false
+        DiagnosticsLog.log(
+            if (firstTsMs == null) DiagnosticsLog.Level.WARN else DiagnosticsLog.Level.INFO,
+            "audio",
+            if (firstTsMs != null) "Audio clock: first AudioTrack timestamp $firstTsMs ms after play" else "Audio clock: no AudioTrack timestamp ${sincePlayMs} ms after play",
+            mapOf("source" to c.source, "encoding" to (_status.value.plan?.encodingName ?: "")),
+        )
+        return true
     }
 }
 

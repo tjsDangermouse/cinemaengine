@@ -895,7 +895,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 _status.value = AudioEngine.Status(state = AudioEngine.State.FAILED, failure = r.failure)
             }
             is OutputPlanner.Result.Ok -> viewModelScope.launch {
-                val e = engine ?: AudioEngine(s).also { engine = it }
+                val e = engine ?: AudioEngine(s).also { engine = it }.also { it.cleanBitstreamEdges = _cleanBitstreamEdges.value }
                 withContext(Dispatchers.IO) { selectVideoStream(s) }
                 val ok = withContext(Dispatchers.IO) { e.prepare(r.plan, stream.index) }
                 if (ok) {
@@ -1389,6 +1389,20 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         DiagnosticsLog.i("player", "Audio delay", mapOf("ms" to v))
     }
 
+    /**
+     * Clean bitstream start and stop (Mode B): bitstream silence before the film's sound and after
+     * it when a film stops, so the receiver doesn't click ([AudioEngine.cleanBitstreamEdges]).
+     */
+    private val _cleanBitstreamEdges = MutableStateFlow(prefs.getBoolean("cleanBitstreamEdges", true))
+    val cleanBitstreamEdges: StateFlow<Boolean> = _cleanBitstreamEdges
+
+    fun setCleanBitstreamEdges(on: Boolean) {
+        _cleanBitstreamEdges.value = on
+        prefs.edit().putBoolean("cleanBitstreamEdges", on).apply()
+        engine?.cleanBitstreamEdges = on
+        DiagnosticsLog.i("player", "Clean bitstream start and stop", mapOf("on" to on))
+    }
+
     fun nextChapter() = player?.nextChapter()
     fun previousChapter() = player?.previousChapter()
 
@@ -1583,7 +1597,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
         }
-        val e = engine ?: AudioEngine(s).also { engine = it }
+        val e = engine ?: AudioEngine(s).also { engine = it }.also { it.cleanBitstreamEdges = _cleanBitstreamEdges.value }
         val p: FilmPlayer = ExoFilmPlayer(getApplication(), s, e, viewModelScope, ::prepareVideo, surface)
         p.audioDelayUs = _audioDelayMs.value * 1000L
         player = p
@@ -1601,7 +1615,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 "video" to "${v.codec} ${v.width}x${v.height}",
                 "display" to (_displayStatus.value ?: "-"),
                 "renderer" to "ExoPlayer",
-                "startUs" to startPts, "paused" to startPaused, "audioDelayMs" to _audioDelayMs.value, "chapters" to s.info.chapters.size,
+                "startUs" to startPts, "paused" to startPaused, "audioDelayMs" to _audioDelayMs.value, "cleanBitstreamEdges" to _cleanBitstreamEdges.value, "chapters" to s.info.chapters.size,
                 "deviceUptimeMin" to deviceUptimeMin(),
             ),
         )

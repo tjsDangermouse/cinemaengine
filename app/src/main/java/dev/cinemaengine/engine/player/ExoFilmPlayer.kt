@@ -326,6 +326,9 @@ class ExoFilmPlayer(
         watchJob?.cancel()
         watchJob = null
         subtitles.release()
+        // Before ExoPlayer pauses the output: end the bitstream with silence, not mid-sound (a click
+        // as loud as the film). Bounded; nothing to do when paused or not Mode B.
+        audio.endBitstreamCleanly()
         // Waits for ExoPlayer to let go of the surface: this runs from surfaceDestroyed too.
         onPlayer {
             exo?.release()

@@ -40,7 +40,15 @@ class AudioTrackClock(
         lastTsNs = Long.MIN_VALUE
         jumpPending = false
         framesWritten = 0
+        firstTimestampMs = null
     }
+
+    /** Diagnostics: ms from the first play() of this run to the first timestamp accepted, null = none yet. */
+    @Volatile var firstTimestampMs: Long? = null
+        private set
+
+    /** Diagnostics: ms since the first play() of this run, or null if it hasn't played yet. */
+    fun msSinceFirstPlay(): Long? = playedSinceResetNs.takeIf { it != Long.MAX_VALUE }?.let { (System.nanoTime() - it) / 1_000_000 }
 
     /** Records [frames] of inserted pause written starting at output frame [startFrame]. */
     fun addPause(startFrame: Long, frames: Long) { pauses.add(PauseSpan(startFrame, frames)) }
@@ -110,6 +118,7 @@ class AudioTrackClock(
         if (anchorPtsUs < 0 || frameRate <= 0) return -1
         val now = System.nanoTime()
         if (runCatching { track.getTimestamp(ts) }.getOrDefault(false) && ts.nanoTime >= playedSinceResetNs) {
+            if (firstTimestampMs == null) firstTimestampMs = (now - playedSinceResetNs) / 1_000_000
             lastTsFrame = ts.framePosition
             lastTsNs = ts.nanoTime
             lastFramePosition = ts.framePosition

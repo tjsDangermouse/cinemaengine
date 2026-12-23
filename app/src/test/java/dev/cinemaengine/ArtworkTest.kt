@@ -4,6 +4,9 @@ import dev.cinemaengine.provider.plex.PlexImageResize
 import dev.cinemaengine.provider.plex.PlexPartUrl
 import dev.cinemaengine.provider.plex.PlexSubtitleUrl
 import dev.cinemaengine.ui.ArtworkDiskCache
+import dev.cinemaengine.ui.TALL
+import dev.cinemaengine.ui.WIDE
+import dev.cinemaengine.ui.artworkWidthPx
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -15,6 +18,19 @@ import java.net.URLDecoder
 import java.nio.file.Files
 
 class ArtworkTest {
+    @Test fun artworkIsAskedForAtTheSizeItIsDrawn() {
+        // A 2:3 poster in a 2:3 box: the box width, rounded up to 64 px.
+        assertEquals(384, artworkWidthPx(360, 540, TALL))
+        assertEquals(384, artworkWidthPx(384, 576, TALL))
+        // A 16:9 still in a squarer box needs a wider picture to cover it.
+        assertEquals(576, artworkWidthPx(400, 320, WIDE))
+        // Full-screen backdrop, and the 1920 px cap.
+        assertEquals(1920, artworkWidthPx(1920, 1080, WIDE))
+        assertEquals(1920, artworkWidthPx(3840, 2160, WIDE))
+        // No size yet: nothing is asked for.
+        assertEquals(0, artworkWidthPx(0, 0, TALL))
+    }
+
     @Test fun shrinkerIsAskedOnlyForServerArtwork() {
         val r = PlexImageResize.request("/library/metadata/42/thumb/1700000000", 300)!!
         assertTrue(r.startsWith("/photo/:/transcode?"))

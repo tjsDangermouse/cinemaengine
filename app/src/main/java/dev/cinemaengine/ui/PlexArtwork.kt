@@ -10,7 +10,9 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -179,26 +181,49 @@ object PlexImages {
         ByteArrayOutputStream().also { bmp.compress(Bitmap.CompressFormat.JPEG, 88, it) }.toByteArray()
 }
 
-/** Artwork from the server; a plain panel until (or unless) it loads. */
+/** The shape of a poster or headshot (width ÷ height). */
+const val TALL = 2f / 3f
+/** The shape of a backdrop or episode still (width ÷ height). */
+const val WIDE = 16f / 9f
+
+/**
+ * Artwork from the server, asked for at the size it is drawn; a plain panel until (or unless) it
+ * loads. [imageAspect] is the picture's own shape ([TALL] or [WIDE]): with [ContentScale.Crop] it
+ * must cover the box, so a box taller than the picture's shape needs a wider picture.
+ */
 @Composable
 fun PlexArtwork(
     server: PlexServer?,
     path: String?,
-    targetWidthPx: Int,
+    imageAspect: Float,
     modifier: Modifier = Modifier,
     contentScale: ContentScale = ContentScale.Crop,
     alpha: Float = 1f,
 ) {
-    val key = if (server != null && !path.isNullOrEmpty()) "${server.machineId}|$path|$targetWidthPx" else null
-    // Keyed, so a new picture in the same place never starts from the previous one.
-    val bitmap by androidx.compose.runtime.key(key) {
-        produceState(key?.let { PlexImages.cached(it) }, key) {
-            if (server != null && !path.isNullOrEmpty() && value == null) value = PlexImages.load(server, path, targetWidthPx)
+    BoxWithConstraints(modifier) {
+        val boxW = if (constraints.hasBoundedWidth) constraints.maxWidth else 0
+        val boxH = if (constraints.hasBoundedHeight) constraints.maxHeight else 0
+        val targetWidthPx = artworkWidthPx(boxW, boxH, imageAspect)
+        val key = if (server != null && !path.isNullOrEmpty() && targetWidthPx > 0) PlexImages.key(server, path, targetWidthPx) else null
+        // Keyed, so a new picture in the same place never starts from the previous one.
+        val bitmap by androidx.compose.runtime.key(key) {
+            produceState(key?.let { PlexImages.cached(it) }, key) {
+                if (key != null && value == null) value = PlexImages.load(server!!, path!!, targetWidthPx)
+            }
         }
-    }
-    Box(modifier) {
         bitmap?.let { Image(it, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = contentScale, alpha = alpha) }
     }
+}
+
+/**
+ * The width to ask for: enough to cover a [boxW] x [boxH] pixel box with a picture of
+ * [imageAspect], rounded up to 64 px (near-equal cards share one copy), at most 1920; 0 before
+ * the box has a size.
+ */
+fun artworkWidthPx(boxW: Int, boxH: Int, imageAspect: Float): Int {
+    val need = maxOf(boxW, kotlin.math.ceil(boxH * imageAspect).toInt())
+    if (need <= 0) return 0
+    return ((need + 63) / 64 * 64).coerceAtMost(1920)
 }
 
 /**
@@ -218,7 +243,6 @@ fun PlexCard(
 ) {
     val shape = RoundedCornerShape(8.dp)
     var focused by remember { mutableStateOf(false) }
-    val imageHeight = if (wide) width * 9 / 16 else width * 3 / 2
     Surface(
         onClick = onClick,
         modifier = modifier.width(width).onFocusChanged {
@@ -241,9 +265,12 @@ fun PlexCard(
         scale = ClickableSurfaceDefaults.scale(focusedScale = 1.06f),
     ) {
         Column {
-            Box(Modifier.fillMaxWidth().height(imageHeight).clip(RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp)).background(Palette.Selected)) {
+            // The picture's height follows the card's laid-out width, not [width]: a grid cell
+            // stretches the card wider than [width], and a fixed height then made the 2:3 poster
+            // box too short, so Crop cut off its top and bottom (where the title usually is).
+            Box(Modifier.fillMaxWidth().aspectRatio(if (wide) 16f / 9f else 2f / 3f).clip(RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp)).background(Palette.Selected)) {
                 val path = if (wide) item.thumb.ifEmpty { item.backdropPath } else item.posterPath
-                PlexArtwork(server, path, if (wide) 480 else 300, Modifier.fillMaxSize())
+                PlexArtwork(server, path, if (wide) WIDE else TALL, Modifier.fillMaxSize())
                 if (path.isEmpty()) {
                     Text(item.title, fontSize = 14.sp, color = Palette.Muted, modifier = Modifier.align(Alignment.Center).padding(8.dp), maxLines = 4)
                 }

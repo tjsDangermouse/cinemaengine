@@ -61,7 +61,7 @@ import dev.cinemaengine.provider.plex.PlexServer
 fun HeroBackdrop(server: PlexServer?, path: String?, modifier: Modifier = Modifier, dim: Float = 1f) {
     Box(modifier) {
         Crossfade(path, animationSpec = tween(450), label = "backdrop") { p ->
-            PlexArtwork(server, p, 1920, Modifier.fillMaxSize())
+            PlexArtwork(server, p, WIDE, Modifier.fillMaxSize())
         }
         Box(
             Modifier.fillMaxSize().background(
@@ -195,7 +195,7 @@ fun ArtworkCard(
             fontSize = 13.sp, color = Palette.Muted, textAlign = TextAlign.Center, maxLines = 4, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.align(Alignment.Center).padding(10.dp),
         )
-        PlexArtwork(server, path, if (wide) 480 else 300, Modifier.fillMaxSize())
+        PlexArtwork(server, path, if (wide) WIDE else TALL, Modifier.fillMaxSize())
         CardMarks(item)
     }
 }
@@ -258,7 +258,7 @@ private fun CardPicture(server: PlexServer?, item: PlexItem, modifier: Modifier)
             item.title, fontSize = 12.sp, color = Palette.Muted, textAlign = TextAlign.Center, maxLines = 3, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.align(Alignment.Center).padding(10.dp),
         )
-        PlexArtwork(server, stillPath(item), 640, Modifier.fillMaxSize())
+        PlexArtwork(server, stillPath(item), WIDE, Modifier.fillMaxSize())
         if (item.watched && item.progress == null) {
             Box(Modifier.align(Alignment.TopEnd).padding(6.dp).size(20.dp).clip(RoundedCornerShape(10.dp)).background(Palette.Accent)) {
                 Text("✓", fontSize = 12.sp, color = Palette.Background, modifier = Modifier.align(Alignment.Center))
@@ -352,7 +352,7 @@ fun PersonCard(server: PlexServer?, person: dev.cinemaengine.provider.plex.PlexP
                 val initials = person.name.split(' ').filter { it.isNotEmpty() }.let { w -> listOfNotNull(w.firstOrNull(), w.drop(1).lastOrNull()) }
                     .joinToString("") { it.take(1).uppercase() }
                 Text(initials, fontSize = 22.sp, fontWeight = FontWeight.SemiBold, color = Palette.Muted, modifier = Modifier.align(Alignment.Center))
-                PlexArtwork(server, person.thumb.ifEmpty { null }, 200, Modifier.fillMaxSize())
+                PlexArtwork(server, person.thumb.ifEmpty { null }, TALL, Modifier.fillMaxSize())
             }
             Text(
                 person.name, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis,

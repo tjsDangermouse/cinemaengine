@@ -298,8 +298,17 @@ fun PlexCard(
     val zoom by animateFloatAsState(if (focused) CARD_FOCUS_SCALE else 1f, label = "card zoom")
     // In a grid, a new card is a grey placeholder until its turn to fill in (see CardFillBudget).
     val filled = rememberCardFilled()
+    // The focus target comes before the zoom layer, so its bounds are the card's unscaled ones.
+    // Inside the layer (as before, 23 Dec) the list scrolled to the card's zoomed bounds, which
+    // change as the zoom animates: each move sideways along a row aimed at the new card at 1.0,
+    // then followed it as it grew, so the grid bobbed up and down.
     Box(
         modifier.roomToGrow(CARD_FOCUS_SCALE).width(width)
+            .onFocusChanged {
+                focused = it.hasFocus
+                if (it.hasFocus) onFocused()
+            }
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClick)
             .graphicsLayer {
                 scaleX = zoom
                 scaleY = zoom
@@ -307,12 +316,7 @@ fun PlexCard(
                 clip = true
             }
             .background(if (focused) Palette.PanelFocused else Palette.Panel)
-            .then(if (focused) Modifier.border(3.dp, Palette.Accent, shape) else Modifier)
-            .onFocusChanged {
-                focused = it.hasFocus
-                if (it.hasFocus) onFocused()
-            }
-            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClick),
+            .then(if (focused) Modifier.border(3.dp, Palette.Accent, shape) else Modifier),
     ) {
         Column {
             // No clip of its own: the card's shape rounds the corners already, and a top-corners-only

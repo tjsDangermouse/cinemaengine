@@ -50,6 +50,9 @@ import dev.cinemaengine.ui.NavTab
 import dev.cinemaengine.ui.TopNav
 import dev.cinemaengine.ui.FocusButton
 import dev.cinemaengine.ui.InitialFocus
+import dev.cinemaengine.ui.LocalCardFillBudget
+import dev.cinemaengine.ui.CardFillBudget
+import androidx.compose.runtime.CompositionLocalProvider
 import dev.cinemaengine.ui.LinesAheadPrefetchStrategy
 import dev.cinemaengine.ui.KeyValue
 import dev.cinemaengine.ui.Note
@@ -234,6 +237,9 @@ fun PlexBrowseScreen(vm: AppViewModel, screen: Screen.PlexBrowse) {
                 )
             }
         }
+        // New cards fill in a few per frame, grey until then, so flying down the grid never stalls it.
+        val fillBudget = remember(screen.path) { CardFillBudget() }
+        CompositionLocalProvider(LocalCardFillBudget provides fillBudget) {
         LazyVerticalGrid(
             columns = GridCells.Adaptive(if (wide) 266.dp else 166.dp),
             state = grid,
@@ -266,6 +272,7 @@ fun PlexBrowseScreen(vm: AppViewModel, screen: Screen.PlexBrowse) {
                     else -> Spacer(Modifier.height(1.dp))
                 }
             }
+        }
         }
     }
     }

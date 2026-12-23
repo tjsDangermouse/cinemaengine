@@ -6,12 +6,17 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.LruCache
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.border
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
@@ -35,13 +40,13 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.constrainHeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.tv.material3.Border
-import androidx.tv.material3.ClickableSurfaceDefaults
 import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
@@ -203,10 +208,12 @@ fun PlexArtwork(
     contentScale: ContentScale = ContentScale.Crop,
     alpha: Float = 1f,
 ) {
-    BoxWithConstraints(modifier) {
-        val boxW = if (constraints.hasBoundedWidth) constraints.maxWidth else 0
-        val boxH = if (constraints.hasBoundedHeight) constraints.maxHeight else 0
-        val targetWidthPx = artworkWidthPx(boxW, boxH, imageAspect)
+    // The box's size, noted from layout by a plain Box: BoxWithConstraints builds a separate
+    // composition for every picture, ~2 ms a card on the Fire TV with its measuring (23 Dec). The
+    // first frame has no size yet; the picture is asked for once it has one.
+    var size by remember { mutableStateOf(IntSize.Zero) }
+    Box(modifier.onSizeChanged { if (it != size) size = it }) {
+        val targetWidthPx = artworkWidthPx(size.width, size.height, imageAspect)
         val key = if (server != null && !path.isNullOrEmpty() && targetWidthPx > 0) PlexImages.key(server, path, targetWidthPx) else null
         // Keyed, so a new picture in the same place never starts from the previous one.
         val bitmap by androidx.compose.runtime.key(key) {
@@ -228,6 +235,15 @@ fun artworkWidthPx(boxW: Int, boxH: Int, imageAspect: Float): Int {
     if (need <= 0) return 0
     return ((need + 63) / 64 * 64).coerceAtMost(1920)
 }
+
+// The card's caption styles, made once: plain BasicText with a fixed style, not tv-material Text,
+// which merges the theme's style for every line. Measuring the two lines cost ~2.8 ms a card (23 Dec).
+// Line height and spacing as the theme's body text gave the tv-material Text before, so the card keeps its height.
+private val CardTitle = TextStyle(fontFamily = Poppins, fontSize = 13.sp, lineHeight = 24.sp, letterSpacing = 0.5.sp, color = Palette.Text)
+private val CardTitleFocused = CardTitle.copy(color = Palette.Accent)
+private val CardSubtitle = CardTitle.copy(fontSize = 11.sp, color = Palette.Muted)
+/** Two caption lines of 24 sp plus the 6 dp padding above and below; sp is dp at the TV's font scale of 1. */
+private val CardCaptionHeight = (24 + 24 + 12).dp
 
 /** How much a [PlexCard] grows when focused. */
 const val CARD_FOCUS_SCALE = 1.06f
@@ -275,26 +291,28 @@ fun PlexCard(
     // (roomToGrow), so the first and last rows aren't cut either. A second request here for the card
     // with its room (23 Dec) gave the list two different targets: the scroll stopped, then crept on
     // by the room, which showed as a jiggle after each move.
-    Surface(
-        onClick = onClick,
-        modifier = modifier.roomToGrow(CARD_FOCUS_SCALE).width(width).onFocusChanged {
-            focused = it.hasFocus
-            if (it.hasFocus) onFocused()
-        },
-        shape = ClickableSurfaceDefaults.shape(shape = shape),
-        colors = ClickableSurfaceDefaults.colors(
-            containerColor = if (focused) Palette.PanelFocused else Palette.Panel,
-            contentColor = if (focused) Palette.Accent else Palette.Text,
-            focusedContainerColor = Palette.PanelFocused,
-            focusedContentColor = Palette.Accent,
-            pressedContainerColor = Palette.PanelFocused,
-            pressedContentColor = Palette.Accent,
-        ),
-        border = ClickableSurfaceDefaults.border(
-            border = if (focused) Border(BorderStroke(3.dp, Palette.Accent), shape = shape) else Border.None,
-            focusedBorder = Border(BorderStroke(3.dp, Palette.Accent), shape = shape),
-        ),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = CARD_FOCUS_SCALE),
+    // A light card of our own, not tv-material's Surface: building that cost ~1.9 ms a card on the
+    // Fire TV (its interaction, colour, border, glow and scale animations, set up for every card),
+    // so flying down the library built rows slower than it scrolled (23 Dec). Same look: grows by
+    // CARD_FOCUS_SCALE, darker panel and a gold outline when focused, OK or Enter to open.
+    val zoom by animateFloatAsState(if (focused) CARD_FOCUS_SCALE else 1f, label = "card zoom")
+    // In a grid, a new card is a grey placeholder until its turn to fill in (see CardFillBudget).
+    val filled = rememberCardFilled()
+    Box(
+        modifier.roomToGrow(CARD_FOCUS_SCALE).width(width)
+            .graphicsLayer {
+                scaleX = zoom
+                scaleY = zoom
+                this.shape = shape
+                clip = true
+            }
+            .background(if (focused) Palette.PanelFocused else Palette.Panel)
+            .then(if (focused) Modifier.border(3.dp, Palette.Accent, shape) else Modifier)
+            .onFocusChanged {
+                focused = it.hasFocus
+                if (it.hasFocus) onFocused()
+            }
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClick),
     ) {
         Column {
             // No clip of its own: the card's shape rounds the corners already, and a top-corners-only
@@ -304,16 +322,18 @@ fun PlexCard(
             // box too short, so Crop cut off its top and bottom (where the title usually is).
             Box(Modifier.fillMaxWidth().aspectRatio(if (wide) 16f / 9f else 2f / 3f).background(Palette.Selected)) {
                 val path = if (wide) item.thumb.ifEmpty { item.backdropPath } else item.posterPath
-                PlexArtwork(server, path, if (wide) WIDE else TALL, Modifier.fillMaxSize())
-                if (path.isEmpty()) {
+                if (filled) PlexArtwork(server, path, if (wide) WIDE else TALL, Modifier.fillMaxSize())
+                if (filled && path.isEmpty()) {
                     Text(item.title, fontSize = 14.sp, color = Palette.Muted, modifier = Modifier.align(Alignment.Center).padding(8.dp), maxLines = 4)
                 }
-                CardMarks(item)
+                if (filled) CardMarks(item)
             }
-            Column(Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
-                Text(
+            // A fixed height, the two lines' own, so a card keeps its size when it fills in.
+            Column(Modifier.fillMaxWidth().height(CardCaptionHeight).padding(horizontal = 8.dp, vertical = 6.dp)) {
+                if (filled) {
+                BasicText(
                     if (wide && item.type == "episode") listOfNotNull(item.episodeCode, item.title).joinToString("  ·  ") else item.title,
-                    fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    style = if (focused) CardTitleFocused else CardTitle, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
                 val sub = subtitle ?: when (item.type) {
                     "episode" -> item.grandparentTitle
@@ -322,7 +342,8 @@ fun PlexCard(
                     "collection" -> item.childCount?.let { "$it titles" } ?: "Collection"
                     else -> item.year?.toString()
                 }
-                Text(sub ?: " ", fontSize = 11.sp, color = Palette.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                BasicText(sub ?: " ", style = CardSubtitle, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
             }
         }
     }

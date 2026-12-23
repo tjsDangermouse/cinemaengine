@@ -86,6 +86,24 @@ class AudioEngine(private val session: EngineSession) {
     @Volatile private var bufferingDetail = ""
 
     /**
+     * Mode B seek without a flush. On the Fire TV, AudioTrack.flush() makes Fire OS close the HDMI
+     * bitstream output and hand HDMI to its own mixer; the receiver loses the signal (the Denon's DIG
+     * light goes out) and the sound comes back late after the seek. A plain pause doesn't (the
+     * output is only paused). So for a seek while playing, the track keeps playing: what is queued
+     * plays out, then IEC 61937 pause bursts until the new position's audio follows ([seekHold]).
+     */
+    /** Set by the player right before it asks ExoPlayer to seek; cleared by [prepareForSeek]. */
+    @Volatile var seekComing = false
+    /** The playback thread writes pause bursts instead of reading the film. */
+    @Volatile private var seekHold = false
+    /** Resumed after a held seek: the next film unit starts the new position ([AudioTrackClock.rebase]). */
+    @Volatile private var rebasePending = false
+    /** Held by the playback thread around each native read, so a seek never lands mid-read. */
+    private val readLock = Any()
+    /** Size of the last IEC 61937 film burst, the length pause bursts copy. */
+    @Volatile private var lastBurstBytes = 0
+
+    /**
      * Set by the player: true when the video decoder has been waiting for packets and the reader
      * holds none, so playback should rebuffer even though audio still has data.
      */
@@ -242,6 +260,8 @@ class AudioEngine(private val session: EngineSession) {
         val t = track ?: return
         if (running) return
         running = true
+        seekHold = false
+        rebasePending = false
         clock?.anchorPtsUs = -1
         clock?.resetPauses()
         update { it.copy(state = if (paused) State.PAUSED else State.PLAYING, failure = null, playingSinceMs = System.currentTimeMillis()) }
@@ -251,6 +271,14 @@ class AudioEngine(private val session: EngineSession) {
     fun pause() {
         val t = track ?: return
         val st = _status.value.state
+        if (seekComing && st == State.PLAYING && canHoldForSeek()) {
+            // ExoPlayer stops its renderers at the start of a seek: keep the output playing.
+            clock?.awaitRebase()
+            seekHold = true
+            update { it.copy(state = State.PAUSED) }
+            DiagnosticsLog.i("audio", "Seek: keeping the bitstream playing (pause bursts, no flush)", mapOf("burstBytes" to lastBurstBytes))
+            return
+        }
         if (st != State.PLAYING && st != State.BUFFERING) return
         // While buffering the track is already paused; the user's pause takes over from the rebuffer.
         if (st == State.PLAYING) clock?.markPausing()
@@ -262,11 +290,39 @@ class AudioEngine(private val session: EngineSession) {
     fun resume() {
         val t = track ?: return
         if (_status.value.state != State.PAUSED) return
+        if (seekHold) {
+            // The track never stopped: the thread goes back to the film, and the clock restarts at its first unit.
+            rebasePending = true
+            seekHold = false
+            update { it.copy(state = State.PLAYING) }
+            DiagnosticsLog.i("audio", "Resumed after a seek without a flush")
+            return
+        }
         runCatching { t.play() }
         clock?.markPlayed()
         update { it.copy(state = State.PLAYING) }
         DiagnosticsLog.i("audio", "Resumed")
     }
+
+    private fun canHoldForSeek(): Boolean =
+        running && _status.value.plan?.encoding == AudioFormat.ENCODING_IEC61937 && Iec61937Pause.burst(lastBurstBytes) != null
+
+    /**
+     * Called right before the native reader seeks. After a held seek ([pause] with [seekComing]) the
+     * output keeps playing pause bursts; otherwise it is stopped and flushed as before.
+     */
+    fun prepareForSeek() {
+        seekComing = false
+        if (seekHold && running) {
+            rebasePending = false
+            synchronized(readLock) {}  // a read in progress ends before the reader moves
+            return
+        }
+        stop()
+    }
+
+    /** After a seek: true if the output was kept playing ([prepareForSeek]), so it must not be restarted. */
+    fun continuesAfterSeek(): Boolean = seekHold && running
 
     /** True while this engine has an AudioTrack and its playback thread. */
     val isActive: Boolean get() = running
@@ -275,6 +331,8 @@ class AudioEngine(private val session: EngineSession) {
     fun stop() {
         val t = track ?: return
         running = false
+        seekHold = false
+        rebasePending = false
         runCatching { t.pause() }
         runCatching { t.flush() }
         thread?.join(3000)
@@ -454,15 +512,73 @@ class AudioEngine(private val session: EngineSession) {
             else -> plan.channelCount * 2L
         }
         var framesSinceStart = 0L
-        val loopStartedNs = System.nanoTime()
+        // Writes buffer[0, n) whole (blocking). False when playback ended (stopped, or a write failed).
+        fun writeOut(n: Int): Boolean {
+            buffer.position(0)
+            buffer.limit(n)
+            var remaining = n
+            var zeroStreak = 0
+            while (remaining > 0 && running) {
+                val w = t.write(buffer, remaining, AudioTrack.WRITE_BLOCKING)
+                if (w < 0) {
+                    writeErrors.incrementAndGet()
+                    running = false
+                    // DEAD_OBJECT: the output stream was torn down under the track (HDMI hot-plug,
+                    // TV or receiver standby, audio policy re-route).
+                    val routing = w == AudioTrack.ERROR_DEAD_OBJECT
+                    fail(
+                        if (routing) FailureCategory.ROUTING else FailureCategory.AUDIO_WRITE,
+                        "AudioTrack.write returned ${writeErrorName(w)} after ${bytesWritten.get()} bytes" +
+                            if (routing) " (the audio output went away: HDMI re-negotiation, or TV/receiver standby)" else "",
+                    )
+                    return false
+                }
+                if (w == 0) {
+                    zeroWrites.incrementAndGet()
+                    // Paused with a full buffer, or flushed during stop.
+                    if (_status.value.state == State.PLAYING && ++zeroStreak > 2000) {
+                        running = false
+                        fail(FailureCategory.BUFFER_STARVATION, "AudioTrack accepted no data for 10 s (playState=${t.playState})")
+                        return false
+                    }
+                    Thread.sleep(5)
+                    continue
+                }
+                zeroStreak = 0
+                remaining -= w
+                bytesWritten.addAndGet(w.toLong())
+                framesSinceStart += w / bytesPerFrame
+                // Mode A counts bytes, not frames: no upper bound for the clock there.
+                if (plan.mode != ConcreteMode.RAW) clock?.framesWritten = framesSinceStart
+            }
+            return running
+        }
+
+        // One IEC 61937 pause burst as long as the film's bursts (held seek).
+        fun writePause(): Boolean {
+            val pause = Iec61937Pause.burst(lastBurstBytes) ?: return false
+            buffer.clear()
+            buffer.put(pause)
+            return writeOut(pause.size)
+        }
+
+        var loopStartedNs = System.nanoTime()
         var lastLevelCheckNs = 0L
         while (running) {
-            if (_status.value.state == State.PLAYING && videoStarved() && !rebuffer(t, "video")) return
+            if (seekHold) {
+                // Held seek: bitstream silence, paced by the blocking write, until resume().
+                if (!writePause()) return
+                continue
+            }
+            // Between the resume after a held seek and the new position's first unit the clock
+            // holds, so the read-ahead checks wait for it.
+            val settled = !rebasePending
+            if (settled && _status.value.state == State.PLAYING && videoStarved() && !rebuffer(t, "video")) return
             // Pause before the read-ahead runs dry, while the AudioTrack still holds ~250 ms: an
             // underrun first would let the clock run on without picture (frames dropped after it).
             // Not in the first 2 s after a (re)start, when the read-ahead is still filling.
             val nowNs = System.nanoTime()
-            if (_status.value.state == State.PLAYING && nowNs - loopStartedNs > 2_000_000_000L && nowNs - lastLevelCheckNs > 200_000_000L) {
+            if (settled && _status.value.state == State.PLAYING && nowNs - loopStartedNs > 2_000_000_000L && nowNs - lastLevelCheckNs > 200_000_000L) {
                 lastLevelCheckNs = nowNs
                 val r = readerStats()
                 if (r != null) {
@@ -476,7 +592,9 @@ class AudioEngine(private val session: EngineSession) {
                 }
             }
             buffer.clear()
-            val n = NativeBridge.readChunk(session.handle, buffer)
+            val n = synchronized(readLock) {
+                if (seekHold) null else NativeBridge.readChunk(session.handle, buffer)
+            } ?: continue
             when {
                 n == NativeBridge.READ_EOF -> {
                     DiagnosticsLog.i("audio", "End of stream")
@@ -495,6 +613,15 @@ class AudioEngine(private val session: EngineSession) {
                     val now = System.currentTimeMillis()
                     if (starvedSinceMs == 0L) starvedSinceMs = now
                     longestStarvationMs = maxOf(longestStarvationMs, now - starvedSinceMs)
+                    if (rebasePending) {
+                        // Right after a held seek: keep the bitstream going with pause bursts, not a rebuffer.
+                        if (now - starvedSinceMs > STARVATION_LIMIT_MS) {
+                            failStarved(t, now - starvedSinceMs)
+                            return
+                        }
+                        if (!writePause()) return
+                        continue
+                    }
                     if (_status.value.state == State.PLAYING) {
                         // Bounded inside; on return the read-ahead has refilled (or the user paused).
                         if (!rebuffer(t, "audio")) return
@@ -529,50 +656,22 @@ class AudioEngine(private val session: EngineSession) {
             val isPause = NativeBridge.lastChunkIsPause(session.handle)
             if (isPause) {
                 val frames = n.toLong() / bytesPerFrame
-                clock?.addPause(framesSinceStart, frames)
+                // Before the first unit of a held seek the clock leaves everything out anyway.
+                if (!rebasePending) clock?.addPause(framesSinceStart, frames)
                 DiagnosticsLog.i("audio", "Inserted IEC 61937 pause", mapOf("ms" to frames * 1000 / plan.sampleRate, "atFrame" to framesSinceStart))
+            } else if (rebasePending) {
+                val pts = NativeBridge.lastChunkPtsUs(session.handle).coerceAtLeast(0)
+                clock?.rebase(framesSinceStart, pts)
+                rebasePending = false
+                loopStartedNs = System.nanoTime()
+                DiagnosticsLog.i("audio", "Seek without a flush: new position's audio follows", mapOf("ptsUs" to pts, "atFrame" to framesSinceStart))
             } else if (firstUnit) {
                 // Anchor on the first real unit; any pause written before it is subtracted by the clock.
                 clock?.anchorPtsUs = NativeBridge.lastChunkPtsUs(session.handle).coerceAtLeast(0)
                 firstUnit = false
             }
-            buffer.position(0)
-            buffer.limit(n)
-            var remaining = n
-            var zeroStreak = 0
-            while (remaining > 0 && running) {
-                val w = t.write(buffer, remaining, AudioTrack.WRITE_BLOCKING)
-                if (w < 0) {
-                    writeErrors.incrementAndGet()
-                    running = false
-                    // DEAD_OBJECT: the output stream was torn down under the track (HDMI hot-plug,
-                    // TV or receiver standby, audio policy re-route).
-                    val routing = w == AudioTrack.ERROR_DEAD_OBJECT
-                    fail(
-                        if (routing) FailureCategory.ROUTING else FailureCategory.AUDIO_WRITE,
-                        "AudioTrack.write returned ${writeErrorName(w)} after ${bytesWritten.get()} bytes" +
-                            if (routing) " (the audio output went away: HDMI re-negotiation, or TV/receiver standby)" else "",
-                    )
-                    return
-                }
-                if (w == 0) {
-                    zeroWrites.incrementAndGet()
-                    // Paused with a full buffer, or flushed during stop.
-                    if (_status.value.state == State.PLAYING && ++zeroStreak > 2000) {
-                        running = false
-                        fail(FailureCategory.BUFFER_STARVATION, "AudioTrack accepted no data for 10 s (playState=${t.playState})")
-                        return
-                    }
-                    Thread.sleep(5)
-                    continue
-                }
-                zeroStreak = 0
-                remaining -= w
-                bytesWritten.addAndGet(w.toLong())
-                framesSinceStart += w / bytesPerFrame
-                // Mode A counts bytes, not frames: no upper bound for the clock there.
-                if (plan.mode != ConcreteMode.RAW) clock?.framesWritten = framesSinceStart
-            }
+            if (!isPause && plan.encoding == AudioFormat.ENCODING_IEC61937) lastBurstBytes = n
+            if (!writeOut(n)) return
             unitsWritten.incrementAndGet()
         }
     }

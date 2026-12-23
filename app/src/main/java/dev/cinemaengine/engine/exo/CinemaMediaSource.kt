@@ -38,7 +38,7 @@ class CinemaMediaSource(
     private val session: EngineSession,
     private val videoFormat: Format,
     private val audioFormat: Format,
-    /** Called on ExoPlayer's playback thread before every seek, to stop the audio output first. */
+    /** Called on ExoPlayer's playback thread before every seek, to stop (or, Mode B, hold) the audio output first. */
     private val beforeSeek: () -> Unit,
 ) : BaseMediaSource() {
     private val item = MediaItem.Builder().setMediaId("cinemaengine").build()

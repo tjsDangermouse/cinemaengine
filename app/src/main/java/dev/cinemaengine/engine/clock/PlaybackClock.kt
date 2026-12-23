@@ -40,6 +40,37 @@ class AudioTrackClock(
         lastTsNs = Long.MIN_VALUE
         jumpPending = false
         framesWritten = 0
+        baseFrame = 0L
+        awaitingRebase = false
+    }
+
+    /**
+     * Output frame where [anchorPtsUs] starts: 0 after a (re)start; after a seek made without
+     * flushing the track ([rebase]), the first frame of the new position's audio.
+     */
+    @Volatile private var baseFrame = 0L
+
+    /** A seek is under way in the unflushed track: no position until [rebase]. */
+    @Volatile private var awaitingRebase = false
+
+    /** A Mode B seek without a flush has begun: the clock has no position until [rebase]. */
+    fun awaitRebase() { awaitingRebase = true }
+
+    /**
+     * The new position's first audio unit is written at output frame [frame] and has [ptsUs]: from
+     * then the clock counts from there. Everything before it (the old position's tail, pause
+     * bursts) plays first; until it has, the clock has no position (the picture holds).
+     */
+    @Synchronized
+    fun rebase(frame: Long, ptsUs: Long) {
+        pauses.clear()
+        baseFrame = frame
+        anchorPtsUs = ptsUs
+        resumedAtNs = 0L
+        pausedAtUs = -1L
+        pausedAtFrames = -1L
+        jumpPending = false
+        awaitingRebase = false
     }
 
     /** Records [frames] of inserted pause written starting at output frame [startFrame]. */
@@ -107,7 +138,7 @@ class AudioTrackClock(
     // the shared AudioTimestamp and the last-timestamp pair must not be mixed between calls.
     @Synchronized
     override fun positionUs(): Long {
-        if (anchorPtsUs < 0 || frameRate <= 0) return -1
+        if (anchorPtsUs < 0 || frameRate <= 0 || awaitingRebase) return -1
         val now = System.nanoTime()
         if (runCatching { track.getTimestamp(ts) }.getOrDefault(false) && ts.nanoTime >= playedSinceResetNs) {
             lastTsFrame = ts.framePosition
@@ -121,7 +152,7 @@ class AudioTrackClock(
         if (jumpPending && haveTs && lastTsNs >= resumed) {
             jumpPending = false
             val f = extrapolateFrames(lastTsFrame, lastTsNs, now, frameRate, 0, framesWritten)
-            val nowUs = anchorPtsUs + (f - pauseFramesPlayed(pauses, f)) * 1_000_000L / frameRate
+            val nowUs = ptsAt(f)
             lastResumeJumpUs = nowUs - pausedAtUs - (now - resumed) / 1000
         }
         val frames: Long = when {
@@ -156,8 +187,13 @@ class AudioTrackClock(
         }
         lastHeadPosition = track.playbackHeadPosition.toLong() and 0xFFFFFFFFL
         lastFrames = frames
-        return anchorPtsUs + (frames - pauseFramesPlayed(pauses, frames)) * 1_000_000L / frameRate
+        return ptsAt(frames)
     }
+
+    /** Film time at output frame [frames]; -1 while what plays is still from before [rebase]. */
+    private fun ptsAt(frames: Long): Long =
+        if (frames < baseFrame) -1
+        else anchorPtsUs + (frames - baseFrame - pauseFramesPlayed(pauses, frames)) * 1_000_000L / frameRate
 }
 
 /** How long after a (re)start the clock waits for a real AudioTrack timestamp before using the play-head position. */

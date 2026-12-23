@@ -183,7 +183,7 @@ class ExoFilmPlayer(
         val cfg = videoConfig ?: return
         val plan = videoPlan ?: return
         val audioInfo = session.info.audio.firstOrNull { it.index == audioStream } ?: session.info.audio.first()
-        val src = CinemaMediaSource(session, ExoFormats.video(cfg, plan), ExoFormats.audio(audioInfo)) { audio.stop() }
+        val src = CinemaMediaSource(session, ExoFormats.video(cfg, plan), ExoFormats.audio(audioInfo)) { audio.prepareForSeek() }
         val audioRenderer = PassthroughAudioRenderer(audio, startTimeUs) { audioDelayUs }
         // The factory's handler and listener carry the video renderer's events (decoder started,
         // first frame, counters) to the analytics listener below.
@@ -249,6 +249,7 @@ class ExoFilmPlayer(
     override fun pauseResume() {
         playerHandler.post {
             val p = exo ?: return@post
+            audio.seekComing = false  // a seek ExoPlayer skipped must not turn this pause into a held seek
             p.playWhenReady = !p.playWhenReady
             wantsPaused = !p.playWhenReady
         }
@@ -265,7 +266,11 @@ class ExoFilmPlayer(
         pendingSeekUs = target
         positionUs = target
         playerHandler.post {
-            exo?.seekTo((target - startTimeUs) / 1000)
+            exo?.let {
+                // Mode B keeps its output playing through the seek instead of flushing it (AudioEngine.seekComing).
+                audio.seekComing = true
+                it.seekTo((target - startTimeUs) / 1000)
+            }
             if (pendingSeekUs == target) pendingSeekUs = -1
         }
     }

@@ -32,9 +32,14 @@ class PassthroughAudioRenderer(
 
     override fun getMediaClock(): MediaClock = this
 
-    /** After enabling and after every seek: audio starts again from the new position, paused (written ahead, not playing). */
+    /**
+     * After enabling and after every seek: audio starts again from the new position, paused (written
+     * ahead, not playing). A Mode B seek made while playing keeps the output running with pause
+     * bursts instead ([AudioEngine.continuesAfterSeek]); the new audio follows them on [onStarted].
+     */
     override fun onPositionReset(positionUs: Long, joining: Boolean, sampleStreamIsResetToKeyFrame: Boolean) {
         this.positionUs = positionUs
+        if (audio.continuesAfterSeek()) return
         audio.stop()
         audio.start(paused = true)
     }

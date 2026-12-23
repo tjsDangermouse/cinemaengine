@@ -8,8 +8,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.relocation.bringIntoViewRequester
-import kotlinx.coroutines.launch
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -421,20 +419,15 @@ fun PosterCard(
         item.type == "season" -> item.parentTitle.ifEmpty { item.title } to listOf(item.title)
         else -> item.title to listOf(item.year?.toString() ?: " ")
     }
-    // Focus scrolls only the poster into view; this asks for the caption below it as well.
-    val wholeCard = remember { androidx.compose.foundation.relocation.BringIntoViewRequester() }
-    val scope = androidx.compose.runtime.rememberCoroutineScope()
-    androidx.compose.foundation.layout.Column(
-        modifier.width(width).bringIntoViewRequester(wholeCard),
-    ) {
+    // Focus scrolls the poster into view; on a TV Compose puts it 30% into the list, so the caption
+    // below shows too. A second request here for the whole card made the scroll stop and creep on
+    // (the jiggle seen in the grids on 23 Dec), so there isn't one.
+    androidx.compose.foundation.layout.Column(modifier.width(width)) {
         Surface(
             onClick = onClick,
             modifier = Modifier.fillMaxWidth().height(width * 3 / 2).onFocusChanged {
                 focused = it.hasFocus
-                if (it.hasFocus) {
-                    onFocused()
-                    scope.launch { wholeCard.bringIntoView() }
-                }
+                if (it.hasFocus) onFocused()
             },
             shape = ClickableSurfaceDefaults.shape(shape = shape),
             colors = ClickableSurfaceDefaults.colors(

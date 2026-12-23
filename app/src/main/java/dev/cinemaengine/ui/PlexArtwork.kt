@@ -8,8 +8,6 @@ import android.graphics.BitmapFactory
 import android.util.LruCache
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.relocation.BringIntoViewRequester
-import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -28,7 +26,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -53,7 +50,6 @@ import dev.cinemaengine.engine.diagnostics.Redact
 import dev.cinemaengine.provider.plex.PlexItem
 import dev.cinemaengine.provider.plex.PlexServer
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -274,18 +270,16 @@ fun PlexCard(
 ) {
     val shape = RoundedCornerShape(8.dp)
     var focused by remember { mutableStateOf(false) }
-    // Focus scrolls only the card itself into view; this asks the list to show the room around it
-    // as well, so the grown card is never left against (and cut by) the list's edge.
-    val wholeCard = remember { BringIntoViewRequester() }
-    val scope = rememberCoroutineScope()
+    // Focus scrolls the card into view by itself. On a TV, Compose puts the focused card at a fixed
+    // point (30% in) of the list, clear of its edges, and the room for the zoom is inside the card
+    // (roomToGrow), so the first and last rows aren't cut either. A second request here for the card
+    // with its room (23 Dec) gave the list two different targets: the scroll stopped, then crept on
+    // by the room, which showed as a jiggle after each move.
     Surface(
         onClick = onClick,
-        modifier = modifier.bringIntoViewRequester(wholeCard).roomToGrow(CARD_FOCUS_SCALE).width(width).onFocusChanged {
+        modifier = modifier.roomToGrow(CARD_FOCUS_SCALE).width(width).onFocusChanged {
             focused = it.hasFocus
-            if (it.hasFocus) {
-                onFocused()
-                scope.launch { wholeCard.bringIntoView() }
-            }
+            if (it.hasFocus) onFocused()
         },
         shape = ClickableSurfaceDefaults.shape(shape = shape),
         colors = ClickableSurfaceDefaults.colors(
@@ -306,7 +300,7 @@ fun PlexCard(
             // The picture's height follows the card's laid-out width, not [width]: a grid cell
             // stretches the card wider than [width], and a fixed height then made the 2:3 poster
             // box too short, so Crop cut off its top and bottom (where the title usually is).
-            Box(Modifier.fillMaxWidth().aspectRatio(if (wide) 16f / 9f else 2f / 3f).clip(RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp)).background(Palette.Selected)) {
+            Box(Modifier.fillMaxWidth().aspectRatio(if (wide) 16f / 9f else 2f / 3f).background(Palette.Selected)) {
                 val path = if (wide) item.thumb.ifEmpty { item.backdropPath } else item.posterPath
                 PlexArtwork(server, path, if (wide) WIDE else TALL, Modifier.fillMaxSize())
                 if (path.isEmpty()) {

@@ -50,6 +50,7 @@ import dev.cinemaengine.ui.NavTab
 import dev.cinemaengine.ui.TopNav
 import dev.cinemaengine.ui.FocusButton
 import dev.cinemaengine.ui.InitialFocus
+import dev.cinemaengine.ui.LinesAheadPrefetchStrategy
 import dev.cinemaengine.ui.KeyValue
 import dev.cinemaengine.ui.Note
 import dev.cinemaengine.ui.Palette
@@ -181,7 +182,9 @@ fun PlexBrowseScreen(vm: AppViewModel, screen: Screen.PlexBrowse) {
     // loaded) the one to watch next. Decided again once the first page has arrived.
     val loaded = st.items.isNotEmpty()
     val restoreIndex = remember(screen.path, loaded) { st.focusIndex.coerceIn(0, (st.items.size - 1).coerceAtLeast(0)) }
-    val grid = rememberLazyGridState(initialFirstVisibleItemIndex = restoreIndex)
+    // Three rows built ahead of the scroll, not one: see LinesAheadPrefetchStrategy.
+    @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+    val grid = rememberLazyGridState(initialFirstVisibleItemIndex = restoreIndex, prefetchStrategy = remember { LinesAheadPrefetchStrategy() })
     // The starting card may be below the first rows: bring it on screen so it can take the focus.
     LaunchedEffect(screen.path, loaded) {
         if (loaded && restoreIndex > 0 && grid.layoutInfo.visibleItemsInfo.none { it.index == restoreIndex }) grid.scrollToItem(restoreIndex)
@@ -292,8 +295,11 @@ fun PlexSearchScreen(vm: AppViewModel) {
             st.hubs?.isEmpty() == true -> Note("Nothing found for \"${st.query}\".")
         }
         val hubs = st.hubs.orEmpty().filter { h -> h.items.any { it.type in setOf("movie", "show", "season", "episode", "collection") } }
+        @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+        val searchGrid = rememberLazyGridState(prefetchStrategy = remember { LinesAheadPrefetchStrategy() })
         LazyVerticalGrid(
             columns = GridCells.Adaptive(166.dp),
+            state = searchGrid,
             horizontalArrangement = Arrangement.spacedBy(20.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),

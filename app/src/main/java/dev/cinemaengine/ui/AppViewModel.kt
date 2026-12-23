@@ -93,7 +93,11 @@ sealed interface Screen {
     data object PlexAddServer : Screen
     data object PlexSearch : Screen
     /** A grid of items at [path]; [sectionKey] adds the All / Collections switch of a library. */
-    data class PlexBrowse(val path: String, val title: String, val sectionKey: String? = null) : Screen
+    /**
+     * A grid of Plex items. [sectionKey] marks a library's own page (a Library or Collections tab);
+     * [tab] is the tab a page below them (a collection, show or season) is shown under.
+     */
+    data class PlexBrowse(val path: String, val title: String, val sectionKey: String? = null, val tab: NavTab? = null) : Screen
     /** A film or episode: shown as Home featuring it (there is no separate film page). */
     data class PlexDetail(val ratingKey: String) : Screen
 }
@@ -248,6 +252,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         override fun goTo(s: Screen) = this@AppViewModel.goTo(s)
         override fun currentScreen(): Screen = _screen.value
+        override fun currentTab(): NavTab? = _screen.value.let { navTab(it) ?: (it as? Screen.PlexBrowse)?.tab }
         override fun play(request: PlexController.PlayRequest) = playPlex(request)
     })
 

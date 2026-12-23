@@ -52,6 +52,8 @@ class PlexController(private val app: Application, private val scope: CoroutineS
         fun back()
         fun goTo(s: Screen)
         fun currentScreen(): Screen
+        /** The tab the current screen is shown under (a page below a tab keeps its tab), or null. */
+        fun currentTab(): NavTab?
         fun play(request: PlayRequest)
     }
 
@@ -478,13 +480,16 @@ class PlexController(private val app: Application, private val scope: CoroutineS
     private val _browse = MutableStateFlow<Map<String, BrowseState>>(emptyMap())
     val browse: StateFlow<Map<String, BrowseState>> = _browse
 
-    /** [sectionKey] adds the All / Collections switch for a library section. */
+    /**
+     * [sectionKey] adds the All / Collections switch for a library section. The page is shown
+     * under the tab of the screen it is opened from.
+     */
     fun openBrowse(path: String, title: String, sectionKey: String? = null, replace: Boolean = false) {
         if (_browse.value[path] == null || _browse.value[path]?.error != null) {
             _browse.update { it + (path to BrowseState(path, title)) }
             loadMore(path)
         }
-        val screen = Screen.PlexBrowse(path, title, sectionKey)
+        val screen = Screen.PlexBrowse(path, title, sectionKey, tab = host.currentTab())
         if (replace) host.replace(screen) else host.navigate(screen)
     }
 

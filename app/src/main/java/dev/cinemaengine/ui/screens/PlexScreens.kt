@@ -184,8 +184,9 @@ fun PlexBrowseScreen(vm: AppViewModel, screen: Screen.PlexBrowse) {
     val home by vm.plex.home.collectAsState()
     val root = screen.sectionKey != null
     Column(Modifier.fillMaxSize()) {
-        if (root) TopNav(vm, if (screen.path.endsWith("/collections")) NavTab.COLLECTIONS else NavTab.LIBRARY)
-        Column(Modifier.fillMaxSize().padding(start = if (root) ContentStart else 48.dp, end = 40.dp, top = if (root) 18.dp else 28.dp)) {
+        // A page below the tabs (a collection, show or season) keeps the bar, with the tab it was opened under.
+        TopNav(vm, if (!root) screen.tab else if (screen.path.endsWith("/collections")) NavTab.COLLECTIONS else NavTab.LIBRARY)
+        Column(Modifier.fillMaxSize().padding(start = ContentStart, end = 40.dp, top = 18.dp)) {
         if (root) {
             val collections = screen.path.endsWith("/collections")
             Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(bottom = 10.dp)) {
@@ -203,7 +204,24 @@ fun PlexBrowseScreen(vm: AppViewModel, screen: Screen.PlexBrowse) {
                 PillButton("Search", { vm.navigate(Screen.PlexSearch) }, icon = CinemaIcons.Search)
             }
         } else {
-            ScreenTitle(screen.title, listOfNotNull(if (st.total != null) "${st.items.size} of ${st.total}" else "${st.items.size}", server?.name).joinToString("  ·  "))
+            Column(Modifier.padding(bottom = 10.dp)) {
+                Text(screen.title, fontSize = 30.sp, fontWeight = FontWeight.Bold, color = Palette.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                val noun = when {
+                    st.items.isEmpty() -> "titles"
+                    st.items.all { it.type == "season" } -> "seasons"
+                    st.items.all { it.type == "episode" } -> "episodes"
+                    else -> "titles"
+                }
+                val total = st.total
+                Text(
+                    when {
+                        total == null -> if (st.items.isEmpty()) " " else "${st.items.size} $noun"
+                        st.items.size < total -> "${st.items.size} of $total $noun"
+                        else -> "$total $noun"
+                    },
+                    fontSize = 13.sp, color = Palette.Muted,
+                )
+            }
         }
         LazyVerticalGrid(
             columns = GridCells.Adaptive(if (wide) 266.dp else 166.dp),

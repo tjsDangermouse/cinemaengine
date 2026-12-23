@@ -104,6 +104,8 @@ class MainActivity : ComponentActivity() {
         val status by vm.status.collectAsState()
         val keepOn = status.state == AudioEngine.State.PLAYING || status.state == AudioEngine.State.PAUSED || status.state == AudioEngine.State.BUFFERING
         androidx.compose.runtime.LaunchedEffect(keepOn) { setKeepScreenOn(keepOn) }
+        val freezeTest by vm.repeatKeepScreenOn.collectAsState()
+        if (freezeTest) RepeatKeepScreenOn(vm)
         val modeId by vm.preferredDisplayModeId.collectAsState()
         androidx.compose.runtime.LaunchedEffect(modeId) {
             // Frame-rate matching: 0 hands the choice back to the system (the user's Fire TV setting).
@@ -149,6 +151,24 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
+    /**
+     * Freeze test only (Settings > Playback, off by default and after every app start): the fault
+     * fixed on 23 Dec, kept to compare runs on the same boot. It sets the flag from the composition
+     * with every status update, as the code before 031925c did. It reads the status itself, so it
+     * keeps working whatever [AppRoot] collects.
+     */
+    @Composable
+    private fun RepeatKeepScreenOn(vm: AppViewModel) {
+        val status by vm.status.collectAsState()
+        val keepOn = status.state == AudioEngine.State.PLAYING || status.state == AudioEngine.State.PAUSED || status.state == AudioEngine.State.BUFFERING
+        if (keepOn) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        repeatedFlagCalls++
+        if (repeatedFlagCalls % 1200 == 0) DiagnosticsLog.i("app", "Freeze test: keep-screen-on set again", mapOf("calls" to repeatedFlagCalls))
+    }
+
+    private var repeatedFlagCalls = 0
 
     @Composable
     private fun CinemaContent(vm: AppViewModel, screen: Screen) {

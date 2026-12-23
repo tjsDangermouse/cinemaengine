@@ -177,10 +177,9 @@ fun FocusButton(
 @Composable
 fun AppHeader() {
     Column(Modifier.fillMaxWidth().padding(start = 48.dp, end = 48.dp, top = 24.dp)) {
-        androidx.compose.foundation.Image(
-            androidx.compose.ui.res.painterResource(dev.cinemaengine.R.drawable.logo),
-            contentDescription = "CinemaEngine",
-            modifier = Modifier.width(220.dp).padding(bottom = 4.dp),
+        CinemaEngineLogo(
+            CinemaEngineLogoVariant.Header,
+            Modifier.width(220.dp).padding(bottom = 4.dp),
         )
         Text(
             "Diagnostics and test tools  ·  v${dev.cinemaengine.BuildConfig.VERSION_NAME}",

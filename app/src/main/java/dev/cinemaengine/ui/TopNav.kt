@@ -3,7 +3,6 @@
 package dev.cinemaengine.ui
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
@@ -27,7 +26,6 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -61,7 +59,7 @@ fun TopNav(vm: AppViewModel, selected: NavTab?, modifier: Modifier = Modifier, s
         modifier.fillMaxWidth().padding(start = ScreenStart, end = 28.dp, top = 14.dp).height(40.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Image(painterResource(dev.cinemaengine.R.drawable.logo), "CinemaEngine", Modifier.width(220.dp))
+        CinemaEngineLogo(CinemaEngineLogoVariant.Header, Modifier.width(220.dp))
         Spacer(Modifier.width(44.dp))
         // Pages below the tabs (a film's page) show the logo and clock only.
         if (showTabs) Row(

@@ -7,6 +7,7 @@ import dev.cinemaengine.ui.ArtworkDiskCache
 import dev.cinemaengine.ui.TALL
 import dev.cinemaengine.ui.WIDE
 import dev.cinemaengine.ui.artworkWidthPx
+import dev.cinemaengine.ui.focusRoomPx
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -29,6 +30,16 @@ class ArtworkTest {
         assertEquals(1920, artworkWidthPx(3840, 2160, WIDE))
         // No size yet: nothing is asked for.
         assertEquals(0, artworkWidthPx(0, 0, TALL))
+    }
+
+    @Test fun cardsLeaveRoomForTheirFocusZoom() {
+        // A 700 px card growing 6% about its centre needs 21 px above and below, plus the outline.
+        assertEquals(25, focusRoomPx(700, 1.06f, 4))
+        // Rounded up, never short by a pixel.
+        assertEquals(11, focusRoomPx(331, 1.06f, 1))
+        // Not laid out yet, or no zoom: just the outline.
+        assertEquals(4, focusRoomPx(0, 1.06f, 4))
+        assertEquals(4, focusRoomPx(500, 1f, 4))
     }
 
     @Test fun shrinkerIsAskedOnlyForServerArtwork() {

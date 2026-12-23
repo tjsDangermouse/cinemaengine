@@ -208,9 +208,11 @@ fun PlexBrowseScreen(vm: AppViewModel, screen: Screen.PlexBrowse) {
         LazyVerticalGrid(
             columns = GridCells.Adaptive(if (wide) 266.dp else 166.dp),
             state = grid,
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-            contentPadding = PaddingValues(8.dp),
+            // Each card carries its own room above and below for its focus zoom (roomToGrow), so
+            // rows sit close; the sides keep enough padding for the zoom of the outer columns.
+            horizontalArrangement = Arrangement.spacedBy(20.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
             modifier = Modifier.fillMaxSize(),
         ) {
             itemsIndexed(st.items, key = { i, it -> "$i:${it.ratingKey}" }) { i, item ->
@@ -266,9 +268,9 @@ fun PlexSearchScreen(vm: AppViewModel) {
         val hubs = st.hubs.orEmpty().filter { h -> h.items.any { it.type in setOf("movie", "show", "season", "episode", "collection") } }
         LazyVerticalGrid(
             columns = GridCells.Adaptive(166.dp),
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-            contentPadding = PaddingValues(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(20.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
             modifier = Modifier.fillMaxSize().padding(top = 8.dp),
         ) {
             hubs.forEach { hub ->

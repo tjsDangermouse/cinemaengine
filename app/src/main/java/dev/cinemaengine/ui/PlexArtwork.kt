@@ -7,6 +7,9 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.LruCache
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -25,6 +28,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -33,6 +37,8 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.unit.constrainHeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -47,6 +53,7 @@ import dev.cinemaengine.engine.diagnostics.Redact
 import dev.cinemaengine.provider.plex.PlexItem
 import dev.cinemaengine.provider.plex.PlexServer
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -226,10 +233,34 @@ fun artworkWidthPx(boxW: Int, boxH: Int, imageAspect: Float): Int {
     return ((need + 63) / 64 * 64).coerceAtMost(1920)
 }
 
+/** How much a [PlexCard] grows when focused. */
+const val CARD_FOCUS_SCALE = 1.06f
+
+/**
+ * The room (px) above and below a card [heightPx] tall that grows by [scale] about its centre when
+ * focused, plus [extraPx] for the edge of the outline.
+ */
+fun focusRoomPx(heightPx: Int, scale: Float, extraPx: Int): Int =
+    if (heightPx <= 0 || scale <= 1f) extraPx.coerceAtLeast(0)
+    else kotlin.math.ceil(heightPx * (scale - 1f) / 2f).toInt() + extraPx.coerceAtLeast(0)
+
+/**
+ * Leaves room above and below a card for its focus zoom, in the card's own bounds. A scrolling
+ * list clips to its edges, so without it the top of a tall focused card (a full-width 2:3 poster
+ * in a grid) was cut off. The room follows the card's measured height.
+ */
+fun Modifier.roomToGrow(scale: Float, extra: Dp = 2.dp): Modifier = layout { measurable, constraints ->
+    val card = measurable.measure(constraints.copy(minHeight = 0))
+    val room = focusRoomPx(card.height, scale, extra.roundToPx())
+    val height = constraints.constrainHeight(card.height + 2 * room)
+    layout(card.width, height) { card.place(0, (height - card.height) / 2) }
+}
+
 /**
  * A focusable poster (or a 16:9 still when [wide]) with title, subtitle, a progress bar for a
  * resume point and a mark for watched items.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun PlexCard(
     server: PlexServer?,
@@ -243,11 +274,18 @@ fun PlexCard(
 ) {
     val shape = RoundedCornerShape(8.dp)
     var focused by remember { mutableStateOf(false) }
+    // Focus scrolls only the card itself into view; this asks the list to show the room around it
+    // as well, so the grown card is never left against (and cut by) the list's edge.
+    val wholeCard = remember { BringIntoViewRequester() }
+    val scope = rememberCoroutineScope()
     Surface(
         onClick = onClick,
-        modifier = modifier.width(width).onFocusChanged {
+        modifier = modifier.bringIntoViewRequester(wholeCard).roomToGrow(CARD_FOCUS_SCALE).width(width).onFocusChanged {
             focused = it.hasFocus
-            if (it.hasFocus) onFocused()
+            if (it.hasFocus) {
+                onFocused()
+                scope.launch { wholeCard.bringIntoView() }
+            }
         },
         shape = ClickableSurfaceDefaults.shape(shape = shape),
         colors = ClickableSurfaceDefaults.colors(
@@ -262,7 +300,7 @@ fun PlexCard(
             border = if (focused) Border(BorderStroke(3.dp, Palette.Accent), shape = shape) else Border.None,
             focusedBorder = Border(BorderStroke(3.dp, Palette.Accent), shape = shape),
         ),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.06f),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = CARD_FOCUS_SCALE),
     ) {
         Column {
             // The picture's height follows the card's laid-out width, not [width]: a grid cell

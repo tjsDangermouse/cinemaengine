@@ -8,6 +8,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import kotlinx.coroutines.launch
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -17,6 +19,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -273,9 +276,25 @@ private fun CardPicture(server: PlexServer?, item: PlexItem, modifier: Modifier,
 private fun cardTitle(item: PlexItem): String =
     if (item.type == "episode") item.grandparentTitle.ifEmpty { item.title } else item.title
 
+/** "42 min left", "1 hr 17 min left" from the resume point, or null without one. */
+fun timeLeft(item: PlexItem): String? {
+    val offset = item.viewOffsetMs?.takeIf { it > 0 } ?: return null
+    val total = item.durationMs ?: return null
+    // Whole minutes, rounded down like the running time beside it ("9m"), but never "0 min left".
+    val m = ((total - offset) / 60_000).coerceAtLeast(1)
+    return when {
+        m < 60 -> "$m min left"
+        m % 60 == 0L -> "${m / 60} hr left"
+        else -> "${m / 60} hr ${m % 60} min left"
+    }
+}
+
 /**
- * A Continue watching card: the still on the left, then the title, the time left
- * ("4m remaining") and a gold progress bar.
+ * A Continue watching card: the poster ([posterWidth] wide, the same size as the posters in the
+ * rows below) with a panel beside it. The panel names the film (or the show, then the episode),
+ * gives the year, running time, rating and the picture and sound [tags], two lines of summary,
+ * and at the bottom where the film was left: a progress bar, "1h 2m of 2h 10m" and the time left.
+ * Focused, the whole card gets a gold outline and grows a little.
  */
 @Composable
 fun ContinueCard(
@@ -283,33 +302,160 @@ fun ContinueCard(
     item: PlexItem,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    width: Dp = 600.dp,
+    width: Dp = 560.dp,
+    posterWidth: Dp = 160.dp,
+    tags: List<String> = emptyList(),
     onFocused: () -> Unit = {},
 ) {
-    HomeCard(onClick, modifier.width(width).height(112.dp), onFocused) {
+    val shape = RoundedCornerShape(6.dp)
+    var focused by remember { mutableStateOf(false) }
+    val focusedBorder = Border(BorderStroke(2.5.dp, Palette.Accent), shape = shape)
+    val episode = item.type == "episode"
+    Surface(
+        onClick = onClick,
+        modifier = modifier.width(width).height(posterWidth * 3 / 2).onFocusChanged {
+            focused = it.hasFocus
+            if (it.hasFocus) onFocused()
+        },
+        shape = ClickableSurfaceDefaults.shape(shape = shape),
+        colors = ClickableSurfaceDefaults.colors(
+            containerColor = Palette.Card, focusedContainerColor = Palette.CardFocused, pressedContainerColor = Palette.CardFocused,
+            contentColor = Palette.Text, focusedContentColor = Palette.Text, pressedContentColor = Palette.Text,
+        ),
+        border = ClickableSurfaceDefaults.border(border = if (focused) focusedBorder else Border.None, focusedBorder = focusedBorder),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.03f),
+    ) {
         Row(Modifier.fillMaxSize()) {
-            CardPicture(
-                server, item,
-                Modifier.padding(4.dp).fillMaxHeight().weight(0.49f).clip(RoundedCornerShape(topStart = 6.dp, bottomStart = 6.dp)),
-                progress = false, // the card draws its own bar beside the picture
-            )
-            androidx.compose.foundation.layout.Column(
-                Modifier.weight(0.51f).fillMaxHeight().padding(start = 18.dp, end = 20.dp),
-                verticalArrangement = Arrangement.Center,
-            ) {
+            Box(Modifier.width(posterWidth).fillMaxHeight().background(Palette.Panel)) {
                 Text(
-                    cardTitle(item), fontSize = 19.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    item.title, fontSize = 12.sp, color = Palette.Muted, textAlign = TextAlign.Center, maxLines = 4, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.align(Alignment.Center).padding(10.dp),
                 )
-                val sub = listOfNotNull(item.episodeCode, remainingLine(item)).joinToString("  ·  ").ifEmpty { null }
-                    ?: item.durationMs?.takeIf { it >= 60_000 }?.let { shortDuration(it) }
-                if (sub != null) Text(sub, fontSize = 14.sp, color = Palette.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
-                item.progress?.let { p ->
-                    Box(Modifier.padding(top = 14.dp).fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)).background(Palette.Text.copy(alpha = 0.16f))) {
-                        Box(Modifier.fillMaxWidth(p).height(6.dp).clip(RoundedCornerShape(3.dp)).background(Palette.Accent))
-                    }
+                PlexArtwork(server, item.posterPath, TALL, Modifier.fillMaxSize())
+            }
+            androidx.compose.foundation.layout.Column(Modifier.weight(1f).fillMaxHeight().padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 14.dp)) {
+                if (episode && item.grandparentTitle.isNotEmpty()) {
+                    Text(item.grandparentTitle, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = Palette.Accent, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
+                Text(
+                    if (episode) item.episodeName else item.title, fontSize = 18.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold,
+                    color = if (focused) Palette.Accent else Palette.Text, maxLines = if (episode) 1 else 2, overflow = TextOverflow.Ellipsis,
+                )
+                val meta = listOfNotNull(
+                    if (episode && item.parentIndex != null && item.index != null) "S${item.parentIndex} · E${item.index}" else null,
+                    item.year?.toString().takeIf { !episode },
+                    item.durationMs?.takeIf { it >= 60_000 }?.let { shortDuration(it) },
+                    item.contentRating.takeIf { it.isNotEmpty() },
+                ).joinToString("  ·  ")
+                if (meta.isNotEmpty()) Text(meta, fontSize = 13.sp, color = Palette.Muted, maxLines = 1, modifier = Modifier.padding(top = 2.dp))
+                if (tags.isNotEmpty()) SmallTags(tags, Modifier.padding(top = 8.dp))
+                if (item.summary.isNotEmpty()) {
+                    Text(
+                        item.summary, fontSize = 12.sp, lineHeight = 17.sp, color = Palette.Text.copy(alpha = 0.85f),
+                        maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 8.dp),
+                    )
+                }
+                Spacer(Modifier.weight(1f))
+                ResumePosition(item)
             }
         }
+    }
+}
+
+/** Picture and sound tags, smaller than the film page's, for a card. */
+@Composable
+private fun SmallTags(tags: List<String>, modifier: Modifier = Modifier) {
+    val shape = RoundedCornerShape(4.dp)
+    Row(modifier, horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+        tags.take(3).forEach { t ->
+            Text(
+                t, fontSize = 10.sp, letterSpacing = 0.3.sp, fontWeight = FontWeight.Medium, color = Palette.TechLine, maxLines = 1,
+                modifier = Modifier.border(BorderStroke(1.dp, Palette.TechLine.copy(alpha = 0.6f)), shape).padding(horizontal = 6.dp, vertical = 1.dp),
+            )
+        }
+    }
+}
+
+/** Where the film was left: a progress bar, then "1h 2m of 2h 10m" and "42 min left" in gold. */
+@Composable
+private fun ResumePosition(item: PlexItem) {
+    val p = item.progress ?: return
+    val offset = item.viewOffsetMs ?: return
+    val total = item.durationMs ?: return
+    Box(Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)).background(Palette.Text.copy(alpha = 0.16f))) {
+        Box(Modifier.fillMaxWidth(p).height(6.dp).clip(RoundedCornerShape(3.dp)).background(Palette.Accent))
+    }
+    Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            "${shortDuration(offset)} of ${shortDuration(total)}", fontSize = 12.sp, color = Palette.Muted, maxLines = 1,
+            modifier = Modifier.weight(1f),
+        )
+        timeLeft(item)?.let { Text(it, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = Palette.Accent, maxLines = 1) }
+    }
+}
+
+/**
+ * A Home card, laid out like Plex's: the poster on its own (gold outline and a little larger when
+ * focused), with the title and the year below it, off the card. An episode shows its show's poster
+ * with the show, the episode's name and "S3 · E5"; a season the show and the season.
+ */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+fun PosterCard(
+    server: PlexServer?,
+    item: PlexItem,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    width: Dp = 160.dp,
+    onFocused: () -> Unit = {},
+) {
+    val shape = RoundedCornerShape(4.dp)
+    var focused by remember { mutableStateOf(false) }
+    val focusedBorder = Border(BorderStroke(2.5.dp, Palette.Accent), shape = shape)
+    val code = if (item.parentIndex != null && item.index != null) "S${item.parentIndex} · E${item.index}" else null
+    val (title, lines) = when {
+        item.type == "episode" -> item.grandparentTitle.ifEmpty { item.title } to listOfNotNull(
+            item.episodeName,
+            code,
+        )
+        item.type == "season" -> item.parentTitle.ifEmpty { item.title } to listOf(item.title)
+        else -> item.title to listOf(item.year?.toString() ?: " ")
+    }
+    // Focus scrolls only the poster into view; this asks for the caption below it as well.
+    val wholeCard = remember { androidx.compose.foundation.relocation.BringIntoViewRequester() }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    androidx.compose.foundation.layout.Column(
+        modifier.width(width).bringIntoViewRequester(wholeCard),
+    ) {
+        Surface(
+            onClick = onClick,
+            modifier = Modifier.fillMaxWidth().height(width * 3 / 2).onFocusChanged {
+                focused = it.hasFocus
+                if (it.hasFocus) {
+                    onFocused()
+                    scope.launch { wholeCard.bringIntoView() }
+                }
+            },
+            shape = ClickableSurfaceDefaults.shape(shape = shape),
+            colors = ClickableSurfaceDefaults.colors(
+                containerColor = Palette.Panel, focusedContainerColor = Palette.Panel, pressedContainerColor = Palette.Panel,
+            ),
+            border = ClickableSurfaceDefaults.border(border = if (focused) focusedBorder else Border.None, focusedBorder = focusedBorder),
+            scale = ClickableSurfaceDefaults.scale(focusedScale = 1.06f),
+        ) {
+            Text(
+                item.title, fontSize = 12.sp, color = Palette.Muted, textAlign = TextAlign.Center, maxLines = 4, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.align(Alignment.Center).padding(10.dp),
+            )
+            PlexArtwork(server, item.posterPath, TALL, Modifier.fillMaxSize())
+            CardMarks(item)
+        }
+        // The grown poster reaches over the gap, so the text starts a little lower.
+        Text(
+            title, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            color = if (focused) Palette.Accent else Palette.Text, modifier = Modifier.padding(top = 12.dp, start = 2.dp),
+        )
+        lines.forEach { Text(it, fontSize = 12.sp, color = Palette.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 2.dp)) }
     }
 }
 
@@ -377,7 +523,7 @@ val PlexItem.unwatchedEpisodes: Int?
  * The watched state on a card's picture, readable from across the room:
  *  - started: a gold bar along the bottom showing how far ([progress] false leaves it to the card);
  *  - watched: a gold disc with a dark tick, top right;
- *  - not watched: a gold corner, top right;
+ *  - not watched: a gold disc with a dark play triangle, top right (the same disc as watched);
  *  - a show or season: the number of episodes left to watch in a gold badge, or the tick when all are watched.
  * Collections and other items get no mark.
  */
@@ -394,7 +540,7 @@ fun BoxScope.CardMarks(item: PlexItem, progress: Boolean = true) {
         left != null -> if (left == 0) WatchedTick() else EpisodesLeft(left)
         !item.isPlayable || p != null -> {}
         item.watched -> WatchedTick()
-        else -> UnwatchedCorner()
+        else -> UnwatchedPlay()
     }
 }
 
@@ -414,15 +560,19 @@ private fun BoxScope.WatchedTick() {
 }
 
 @Composable
-private fun BoxScope.UnwatchedCorner() {
-    Canvas(Modifier.align(Alignment.TopEnd).size(34.dp)) {
-        val corner = Path().apply {
-            moveTo(0f, 0f)
-            lineTo(size.width, 0f)
-            lineTo(size.width, size.height)
+private fun BoxScope.UnwatchedPlay() {
+    Canvas(Modifier.align(Alignment.TopEnd).padding(7.dp).size(28.dp)) {
+        drawCircle(Color.Black.copy(alpha = 0.55f), radius = size.minDimension / 2)
+        drawCircle(Palette.Accent, radius = size.minDimension / 2 - 1.5.dp.toPx())
+        val w = size.width
+        // Nudged right of centre, so the triangle looks centred in the disc.
+        val play = Path().apply {
+            moveTo(w * 0.40f, w * 0.30f)
+            lineTo(w * 0.72f, w * 0.50f)
+            lineTo(w * 0.40f, w * 0.70f)
             close()
         }
-        drawPath(corner, Palette.Accent)
+        drawPath(play, Palette.Background)
     }
 }
 

@@ -57,7 +57,7 @@ fun rememberNow(active: Boolean): Long {
     return now.longValue
 }
 
-private enum class SettingsGroup { PLAYBACK, PLEX, DLNA, DIAGNOSTICS, ABOUT }
+private enum class SettingsGroup { PLAYBACK, DISPLAY, PLEX, DLNA, DIAGNOSTICS, ABOUT }
 
 /** The playback settings, for the explanation shown beside the list. */
 private enum class PlaybackSetting { FRAME_RATE, RESOLUTION, AUDIO_DELAY, CLOSE_APPS, RENDERER, FREEZE_TEST }
@@ -82,6 +82,7 @@ fun SettingsScreen(vm: AppViewModel) {
     val delayMs by vm.audioDelayMs.collectAsState()
     val closeApps by vm.closeOtherApps.collectAsState()
     val renderer by vm.videoRenderer.collectAsState()
+    val clock24h by vm.clock24h.collectAsState()
     val freezeTest by vm.repeatKeepScreenOn.collectAsState()
     val first = remember { FocusRequester() }
     InitialFocus(first, Unit)
@@ -133,6 +134,14 @@ fun SettingsScreen(vm: AppViewModel) {
                 SettingToggle(
                     "Freeze test", "Puts the 23 Dec freeze fault back until the app restarts",
                     freezeTest, vm::setRepeatKeepScreenOn, row.explains(PlaybackSetting.FREEZE_TEST),
+                )
+            }
+
+            SettingsHeading("Display")
+            Column(Modifier.group(SettingsGroup.DISPLAY), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                SettingToggle(
+                    "24-hour clock", if (clock24h) "The clock shows 14:35" else "The clock shows 2:35 PM",
+                    clock24h, vm::setClock24h, row,
                 )
             }
 
@@ -195,6 +204,11 @@ fun SettingsScreen(vm: AppViewModel) {
             OpenStatusPanel(vm)
             when (group) {
                 SettingsGroup.PLAYBACK -> PlaybackHelp(playback)
+                SettingsGroup.DISPLAY -> {
+                    SectionTitle("24-hour clock")
+                    Note("On: the clock at the top of the screen shows the time as 14:35. Off: as 2:35 PM.", Palette.Text)
+                    Note("Kept between runs of the app.")
+                }
                 SettingsGroup.PLEX -> PlexStatusPanel(vm)
                 SettingsGroup.DLNA -> DlnaStatusPanel(vm)
                 SettingsGroup.DIAGNOSTICS -> {

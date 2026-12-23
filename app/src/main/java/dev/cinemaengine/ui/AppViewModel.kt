@@ -1146,6 +1146,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         prefs.edit().putString("videoRenderer", r.name).apply()
     }
 
+    /** The clock in the top bar: 24-hour ("14:35") when on, 12-hour ("2:35 PM") when off. */
+    private val _clock24h = MutableStateFlow(prefs.getBoolean("clock24h", false))
+    val clock24h: StateFlow<Boolean> = _clock24h
+    fun setClock24h(on: Boolean) {
+        _clock24h.value = on
+        prefs.edit().putBoolean("clock24h", on).apply()
+    }
+
     /** Close other apps' background processes when a film starts, for memory (see [BackgroundApps]). */
     private val _closeOtherApps = MutableStateFlow(prefs.getBoolean("closeOtherApps", true))
     val closeOtherApps: StateFlow<Boolean> = _closeOtherApps

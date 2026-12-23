@@ -27,7 +27,6 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -74,7 +73,8 @@ fun TopNav(vm: AppViewModel, selected: NavTab?, modifier: Modifier = Modifier, s
             }
         }
         Spacer(Modifier.weight(1f))
-        Clock()
+        val clock24h by vm.clock24h.collectAsState()
+        Clock(clock24h)
     }
 }
 
@@ -105,13 +105,12 @@ private fun NavTabButton(label: String, selected: Boolean, modifier: Modifier, o
     }
 }
 
-/** The time in the TV's own 12- or 24-hour setting, updated every few seconds. */
+/** The time, 24-hour ("14:35") or 12-hour ("2:35 PM") as chosen in Settings > Display, updated every few seconds. */
 @Composable
-private fun Clock() {
-    val context = LocalContext.current
+private fun Clock(use24h: Boolean) {
     var text by remember { mutableStateOf("") }
-    LaunchedEffect(Unit) {
-        val format = android.text.format.DateFormat.getTimeFormat(context)
+    LaunchedEffect(use24h) {
+        val format = java.text.SimpleDateFormat(if (use24h) "HH:mm" else "h:mm a", java.util.Locale.US)
         while (true) {
             text = format.format(java.util.Date())
             delay(5_000)

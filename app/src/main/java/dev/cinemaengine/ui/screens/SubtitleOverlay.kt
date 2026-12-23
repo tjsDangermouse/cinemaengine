@@ -79,7 +79,9 @@ fun SubtitleOverlay(vm: AppViewModel, videoW: Int, videoH: Int, aspect: Float, c
         val bottom = texts.filter { !it.top }
         if (top.isNotEmpty()) TextBlock(top, Modifier.align(Alignment.TopCenter).padding(top = 40.dp))
         if (bottom.isNotEmpty()) {
-            TextBlock(bottom, Modifier.align(Alignment.BottomCenter).padding(bottom = if (controlsShowing) 230.dp else 44.dp))
+            // 88 dp (about 12% of the screen height) off the bottom; 44 dp sat too low on the LG
+            // (2026-12-23).
+            TextBlock(bottom, Modifier.align(Alignment.BottomCenter).padding(bottom = if (controlsShowing) 230.dp else 88.dp))
         }
     }
 }

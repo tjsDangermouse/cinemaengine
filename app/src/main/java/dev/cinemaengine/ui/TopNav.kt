@@ -3,6 +3,7 @@
 package dev.cinemaengine.ui
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
@@ -71,6 +72,7 @@ fun TopNav(vm: AppViewModel, selected: NavTab?, modifier: Modifier = Modifier, s
             }
         }
         Spacer(Modifier.weight(1f))
+        if (dev.cinemaengine.BuildConfig.DEBUG) DebugBadge()
         val clock24h by vm.clock24h.collectAsState()
         Clock(clock24h)
     }
@@ -101,6 +103,17 @@ private fun NavTabButton(label: String, selected: Boolean, modifier: Modifier, o
             modifier = Modifier.align(Alignment.Center).padding(horizontal = 16.dp),
         )
     }
+}
+
+/** Marks the debug build (dev.cinemaengine.debug), so it isn't mistaken for the release app on the Fire TV. */
+@Composable
+private fun DebugBadge() {
+    Text(
+        "DEBUG", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Palette.Text,
+        modifier = Modifier.padding(end = 16.dp)
+            .background(Palette.Bad, RoundedCornerShape(6.dp))
+            .padding(horizontal = 10.dp, vertical = 3.dp),
+    )
 }
 
 /** The time, 24-hour ("14:35") or 12-hour ("2:35 PM") as chosen in Settings > Display, updated every few seconds. */

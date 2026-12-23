@@ -62,6 +62,7 @@ import dev.cinemaengine.validation.RecentSources
 import dev.cinemaengine.validation.ValidationRecord
 import dev.cinemaengine.validation.ValidationStore
 import android.os.Looper
+import android.os.SystemClock
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -113,6 +114,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         const val DISPLAY_AUDIO_RELOCK_MS = 1_500L
         const val AUDIO_PASSTHROUGH_TIMEOUT_MS = 10_000L
         const val PLEX_PROGRESS_INTERVAL_MS = 10_000L
+        /** A media-session pause this close before onStop is Fire OS's own on Home (2 s seen), not the user's. */
+        const val SYSTEM_PAUSE_WINDOW_MS = 5_000L
         /** The Up next card counts down this long (while playing) before the next episode starts. */
         const val UP_NEXT_COUNTDOWN_MS = 15_000L
         /** After the end of the stream, the position standing still this long means the last sound has played. */
@@ -806,7 +809,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         // surface goes, Fire OS has usually taken the HDMI audio away and the audio status reads 0.
         val pos = p.positionUs.takeIf { it >= 0 } ?: _status.value.positionUs
         if (pos >= 0) playerStartUs = (pos - s.info.startTimeUs).coerceAtLeast(0)
-        playerStartPaused = p.wantsPaused
+        // Fire OS sends the media session a pause when Home is pressed, about 2 s before onStop
+        // (seen 23 Dec). That isn't the user pausing: the film comes back playing, as before.
+        val systemPause = SystemClock.elapsedRealtime() - sessionPausedAtMs < SYSTEM_PAUSE_WINDOW_MS
+        playerStartPaused = p.wantsPaused && !systemPause
+        if (systemPause) DiagnosticsLog.i("player", "Paused by the system on the way to the background: will continue playing on return")
     }
 
     fun closeSession() {
@@ -1062,6 +1069,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // ------------------------------------------------------------------ app lifecycle
 
+    /** When the media session last paused the film (elapsedRealtime); 0 = never. */
+    @Volatile private var sessionPausedAtMs = 0L
+
     /** Whether the app is on screen (between MainActivity's onStart and onStop). */
     @Volatile private var appVisible = true
 
@@ -1137,7 +1147,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             getApplication(),
             object : FilmSystemSession.Controls {
                 override fun play() { player?.let { if (it.wantsPaused) it.pauseResume() } }
-                override fun pause() { player?.let { if (!it.wantsPaused) it.pauseResume() } }
+                override fun pause() {
+                    player?.let {
+                        if (it.wantsPaused) return
+                        it.pauseResume()
+                        sessionPausedAtMs = SystemClock.elapsedRealtime()
+                    }
+                }
                 // seekTo and seekBy update the session themselves.
                 override fun seekToFilmUs(us: Long) = seekTo((_session.value?.info?.startTimeUs ?: 0) + us)
                 override fun seekBy(deltaUs: Long) = this@AppViewModel.seekBy(deltaUs)

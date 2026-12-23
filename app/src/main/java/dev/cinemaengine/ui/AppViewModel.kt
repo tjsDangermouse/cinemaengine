@@ -25,6 +25,8 @@ import dev.cinemaengine.engine.video.DisplayModeInfo
 import dev.cinemaengine.engine.video.DisplayModeMatcher
 import dev.cinemaengine.engine.video.VideoConfig
 import dev.cinemaengine.engine.video.VideoDecoders
+import dev.cinemaengine.engine.video.DisplayChanges
+import dev.cinemaengine.engine.audio.AudioOutputChanges
 import dev.cinemaengine.engine.video.VideoStats
 import dev.cinemaengine.engine.video.VideoPacketDrain
 import dev.cinemaengine.engine.video.VideoPlan
@@ -113,6 +115,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         const val DISPLAY_SWITCH_TIMEOUT_MS = 8_000L
         const val DISPLAY_AUDIO_RELOCK_MS = 1_500L
         const val AUDIO_PASSTHROUGH_TIMEOUT_MS = 10_000L
+        /** Waiting for HDMI audio or a display mode: look again at least this often if Android announces nothing. */
+        const val AUDIO_RECHECK_MS = 1_000L
+        const val DISPLAY_RECHECK_MS = 500L
         const val PLEX_PROGRESS_INTERVAL_MS = 10_000L
         /** A media-session pause this close before onStop is Fire OS's own on Home (2 s seen), not the user's. */
         const val SYSTEM_PAUSE_WINDOW_MS = 5_000L
@@ -1260,27 +1265,40 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /**
      * After an HDMI mode change Fire OS re-reads the receiver's capabilities, and until then it
      * refuses bitstream AudioTracks (isDirectPlaybackSupported = false). Waits until the format the
-     * audio plan needs is accepted again. Bounded; on timeout playback starts and reports any failure.
+     * audio plan needs is accepted again, looking again when Android announces an audio output
+     * change ([AudioOutputChanges]), and at least every [AUDIO_RECHECK_MS] in case Fire OS changes it
+     * without a word. Bounded; on timeout playback starts and reports any failure. The log says what
+     * ended the wait, so the Fire TV shows whether its announcements come.
      */
     private suspend fun waitForAudioPassthrough(stream: AudioStreamInfo) {
         val plan = (OutputPlanner.plan(stream, _mode.value, _options.value) as? OutputPlanner.Result.Ok)?.plan ?: return
         if (plan.mode == ConcreteMode.PCM) return
+        fun accepted() = AudioCapabilityProbe.isDirectSupported(plan.encoding, plan.sampleRate, plan.channelMask) == true
         val started = System.currentTimeMillis()
         _displayStatus.value = (_displayStatus.value ?: "") + "  ·  waiting for HDMI audio to return"
-        while (System.currentTimeMillis() - started < AUDIO_PASSTHROUGH_TIMEOUT_MS) {
-            if (AudioCapabilityProbe.isDirectSupported(plan.encoding, plan.sampleRate, plan.channelMask) == true) break
-            delay(200)
+        val announcements = mutableListOf<String>()
+        var endedBy = "accepted at once"
+        AudioOutputChanges(getApplication()).use { changes ->
+            while (!accepted()) {
+                val left = AUDIO_PASSTHROUGH_TIMEOUT_MS - (System.currentTimeMillis() - started)
+                if (left <= 0) { endedBy = "timeout"; break }
+                val what = changes.next(minOf(left, AUDIO_RECHECK_MS))
+                if (what != null) announcements += "${System.currentTimeMillis() - started} ms: $what"
+                endedBy = what ?: "recheck"
+            }
         }
         val ms = System.currentTimeMillis() - started
-        val ok = AudioCapabilityProbe.isDirectSupported(plan.encoding, plan.sampleRate, plan.channelMask) == true
+        val ok = accepted()
         _displayStatus.value = _displayStatus.value?.substringBefore("  ·  waiting")
-        if (ok) DiagnosticsLog.i("display", "HDMI audio accepts ${plan.encodingName} again", mapOf("ms" to ms))
-        else DiagnosticsLog.w("display", "HDMI audio still refuses ${plan.encodingName} after $ms ms; starting anyway")
+        val fields = mapOf("ms" to ms, "endedBy" to endedBy, "announcements" to announcements.joinToString("; ").ifEmpty { "none" })
+        if (ok) DiagnosticsLog.i("display", "HDMI audio accepts ${plan.encodingName} again", fields)
+        else DiagnosticsLog.w("display", "HDMI audio still refuses ${plan.encodingName} after $ms ms; starting anyway", fields)
     }
 
     /** Requests the film's frame rate and resolution (see [DisplayModeMatcher]) and waits until the TV has switched. Returns true if it switched. Bounded. */
     private suspend fun matchDisplayMode(s: EngineSession): Boolean {
-        val display = getApplication<Application>().getSystemService(DisplayManager::class.java)?.getDisplay(Display.DEFAULT_DISPLAY)
+        val displayManager = getApplication<Application>().getSystemService(DisplayManager::class.java)
+        val display = displayManager?.getDisplay(Display.DEFAULT_DISPLAY)
         val v = s.info.video.firstOrNull()
         if (display == null || v == null) return false
         val current = display.mode.info()
@@ -1303,12 +1321,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val target = r.mode
                 _displayStatus.value = "Switching the TV to $target…"
                 DiagnosticsLog.i("display", "Requesting display mode", mapOf("from" to current.toString(), "to" to target.toString(), "reason" to r.reason))
-                _preferredDisplayModeId.value = target.id
+                // Listening from before the request, so the change can't be missed. Android announces
+                // the switch (DisplayListener); the mode is also read every DISPLAY_RECHECK_MS in case it doesn't.
                 val started = System.currentTimeMillis()
                 var reached = false
-                while (System.currentTimeMillis() - started < DISPLAY_SWITCH_TIMEOUT_MS) {
-                    if (display.mode.modeId == target.id) { reached = true; break }
-                    delay(100)
+                var announced = 0
+                DisplayChanges(displayManager, Display.DEFAULT_DISPLAY).use { changes ->
+                    _preferredDisplayModeId.value = target.id
+                    while (true) {
+                        if (display.mode.modeId == target.id) { reached = true; break }
+                        val left = DISPLAY_SWITCH_TIMEOUT_MS - (System.currentTimeMillis() - started)
+                        if (left <= 0) break
+                        if (changes.next(minOf(left, DISPLAY_RECHECK_MS))) announced++
+                    }
                 }
                 val tookMs = System.currentTimeMillis() - started
                 val now = display.mode.info()
@@ -1316,10 +1341,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     // HDMI renegotiation also resets the audio link; give the receiver time to re-lock.
                     delay(DISPLAY_AUDIO_RELOCK_MS)
                     _displayStatus.value = "$now (matched)"
-                    DiagnosticsLog.i("display", "Display mode switched", mapOf("mode" to now.toString(), "ms" to tookMs))
+                    DiagnosticsLog.i("display", "Display mode switched", mapOf("mode" to now.toString(), "ms" to tookMs, "announcements" to announced))
                 } else {
                     _displayStatus.value = "$now (TV did not switch to $target)"
-                    DiagnosticsLog.w("display", "Display mode switch timed out", mapOf("requested" to target.toString(), "current" to now.toString(), "ms" to tookMs))
+                    DiagnosticsLog.w("display", "Display mode switch timed out", mapOf("requested" to target.toString(), "current" to now.toString(), "ms" to tookMs, "announcements" to announced))
                 }
                 return true
             }

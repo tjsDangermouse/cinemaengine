@@ -706,7 +706,7 @@ class PlexController(private val app: Application, private val scope: CoroutineS
     fun choosePart(rk: String, index: Int) = updateDetail(rk) { it.copy(partIndex = index, notice = null) }
 
     /** Saves the audio track on the server (so other Plex apps use it too) and uses it here. */
-    fun chooseAudio(rk: String, stream: PlexStream) = saveStreamChoice(rk, stream.id, null, "Audio: ${stream.label}")
+    fun chooseAudio(rk: String, stream: PlexStream) = saveStreamChoice(rk, stream.id, null, "Audio: ${stream.menuName}")
 
     /** Saves the subtitle choice on the server; null = off. CinemaEngine does not draw subtitles yet. */
     fun chooseSubtitle(rk: String, stream: PlexStream?) = saveStreamChoice(rk, null, stream?.id ?: 0L, "Subtitles: ${stream?.label ?: "off"}")

@@ -156,11 +156,11 @@ fun FilmDetailsPanel(vm: AppViewModel, item: PlexItem, start: FilmPanelStart = F
                     } else part.audio.forEach { a ->
                         val sel = a.id == full.audio?.id
                         OptionRow(
-                            a.label, { vm.plex.chooseAudio(rk, a); chosen() }, firstMod(sel), selected = sel,
+                            a.menuName, { vm.plex.chooseAudio(rk, a); chosen() }, firstMod(sel), selected = sel,
                             subtitle = listOfNotNull(
-                                a.audioFormat, a.bitrateKbps?.let { "$it kb/s" },
+                                dev.cinemaengine.engine.audio.AudioTrackName.extraTitle(a.title, a.menuName), a.bitrateKbps?.let { "$it kb/s" },
                                 if (a.mentionsAtmos) "Atmos named by Plex" else null, if (a.mentionsDtsX) "DTS:X named by Plex" else null,
-                            ).joinToString("  ·  "),
+                            ).joinToString("  ·  ").ifEmpty { null },
                         )
                     }
                     Page.SUBTITLES -> if (part == null) {

@@ -1,5 +1,7 @@
 package dev.cinemaengine.provider.plex
 
+import dev.cinemaengine.engine.audio.AudioCodecKey
+import dev.cinemaengine.engine.audio.AudioTrackName
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -61,6 +63,28 @@ data class PlexStream(
     /** Atmos or DTS:X named in Plex's metadata. Unconfirmed: the engine checks the bitstream itself. */
     val mentionsAtmos: Boolean get() = isAudio && "atmos" in allText
     val mentionsDtsX: Boolean get() = isAudio && ("dts:x" in allText || "dts-x" in allText || "dtsx" in allText)
+
+    /**
+     * The name in the audio menus, e.g. "Eng AC3 5.1" or "Eng TrueHD Atmos" ([AudioTrackName]).
+     * Atmos and DTS:X come from Plex's own wording here (unconfirmed; the engine checks the bitstream).
+     */
+    val menuName: String get() {
+        val key = when (PlexStreamMap.family(codec)) {
+            "ac3" -> AudioCodecKey.AC3
+            "eac3" -> if (mentionsAtmos) AudioCodecKey.EAC3_JOC else AudioCodecKey.EAC3
+            "truehd", "mlp" -> if (mentionsAtmos) AudioCodecKey.TRUEHD_ATMOS else AudioCodecKey.TRUEHD
+            "dts" -> when {
+                profile.equals("x", true) || mentionsDtsX -> AudioCodecKey.DTS_X
+                profile.equals("ma", true) -> AudioCodecKey.DTS_HD_MA
+                profile.equals("hra", true) -> AudioCodecKey.DTS_HD_HRA
+                else -> AudioCodecKey.DTS
+            }
+            "aac" -> AudioCodecKey.AAC
+            "pcm" -> AudioCodecKey.LPCM
+            else -> AudioCodecKey.OTHER
+        }
+        return AudioTrackName.of(languageCode.ifEmpty { language }, key, codec, channels, audioChannelLayout)
+    }
 
     /** Audio format as Plex describes it, e.g. "DTS-HD MA 7.1" or "TrueHD 7.1". */
     val audioFormat: String get() {

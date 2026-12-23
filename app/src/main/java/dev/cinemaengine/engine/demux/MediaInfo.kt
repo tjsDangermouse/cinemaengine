@@ -1,6 +1,7 @@
 package dev.cinemaengine.engine.demux
 
 import dev.cinemaengine.engine.audio.AudioCodecKey
+import dev.cinemaengine.engine.audio.AudioTrackName
 import dev.cinemaengine.engine.player.Chapter
 import org.json.JSONObject
 
@@ -112,6 +113,9 @@ data class AudioStreamInfo(
         titleMentionsDtsX -> "Title says DTS:X; not confirmed in bitstream"
         else -> "None identified"
     }
+
+    /** The name in the audio menus, e.g. "Eng Dolby TrueHD 7.1" ([AudioTrackName]); [label] is the technical one. */
+    val menuName: String get() = AudioTrackName.of(language, codecKey, codec, channels, channelLayout)
 
     val label: String get() = buildString {
         append("#$index ${codecKey.label}")

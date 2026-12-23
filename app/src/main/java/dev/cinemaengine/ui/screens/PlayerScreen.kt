@@ -707,9 +707,11 @@ private fun AudioPanel(vm: AppViewModel, onDone: () -> Unit, modifier: Modifier)
         tracks.forEach { a ->
             val sel = a.index == stream?.index
             FocusButton(
-                a.label, { if (!sel) vm.switchAudioTrack(a); onDone() },
+                a.menuName, { if (!sel) vm.switchAudioTrack(a); onDone() },
                 Modifier.fillMaxWidth().padding(vertical = 3.dp).then(if (sel && !taken) { taken = true; Modifier.focusRequester(first) } else Modifier),
                 selected = sel,
+                // The file's own name for the track tells apart two of the same format (a commentary).
+                subtitle = dev.cinemaengine.engine.audio.AudioTrackName.extraTitle(a.title, a.menuName),
             )
         }
         InfoHeading("Lip sync")

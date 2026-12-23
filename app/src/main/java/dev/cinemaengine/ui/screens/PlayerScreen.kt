@@ -666,20 +666,10 @@ private fun InfoPanel(vm: AppViewModel, modifier: Modifier) {
                 } ?: InfoRow("Video", "none")
                 video?.let { v ->
                     InfoRow("Decoder output", v.outputFormat.ifEmpty { "–" })
-                    InfoRow(
-                        "Frames", "${v.framesRendered} shown, ${v.framesDropped} dropped" + if (v.droppedAtStart > 0) " (${v.droppedAtStart} at a start or seek)" else "",
-                        if (v.framesDropped > v.droppedAtStart) Palette.Warn else Palette.Text,
-                    )
+                    InfoRow("Frames", "${v.framesRendered} shown, ${v.framesDropped} dropped", if (v.framesDropped > 0) Palette.Warn else Palette.Text)
                 }
                 display?.let { InfoRow("Display mode", it) }
                 InfoHeading("Sync")
-                video?.let { v ->
-                    InfoRow(
-                        "Picture vs sound",
-                        if (v.syncFrames > 0) "${signed(v.syncMeanMs)} ms (Fire OS render reports, not verified on the TV)" else "no render reports yet",
-                        if (warning != null) Palette.Warn else Palette.Text,
-                    )
-                }
                 driftPpm?.let { InfoRow("Audio clock", "${signed(it.toLong())} ppm vs system") }
                 InfoRow("Audio delay", "${signed(delayMs.toLong())} ms (positive = sound later)")
                 warning?.let { InfoNote(it) }

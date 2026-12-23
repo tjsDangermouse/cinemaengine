@@ -26,7 +26,7 @@ import dev.cinemaengine.engine.exo.PlanCodecSelector
 import dev.cinemaengine.engine.nativebridge.NativeBridge
 import dev.cinemaengine.engine.subtitle.SubtitleEngine
 import dev.cinemaengine.engine.video.VideoConfig
-import dev.cinemaengine.engine.video.VideoEngine
+import dev.cinemaengine.engine.video.VideoStats
 import dev.cinemaengine.engine.video.VideoPlan
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -42,7 +42,7 @@ import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 
 /**
- * The Player with ExoPlayer presenting the picture (Settings > Playback > Video renderer).
+ * The Player: ExoPlayer presents the picture.
  *
  * ExoPlayer's MediaCodecVideoRenderer decodes and releases the frames, as in Plex and other
  * ExoPlayer apps; everything else stays CinemaEngine's: the source and demuxer
@@ -63,14 +63,14 @@ class ExoFilmPlayer(
     private val surface: Surface,
 ) : FilmPlayer {
     companion object {
-        const val MAX_ROUTING_RECOVERIES = PlaybackController.MAX_ROUTING_RECOVERIES
-        const val ROUTING_RECOVERY_DELAY_MS = PlaybackController.ROUTING_RECOVERY_DELAY_MS
-        const val ROUTING_RECOVERY_RESET_MS = PlaybackController.ROUTING_RECOVERY_RESET_MS
-        const val VIDEO_STALL_RESTART_S = PlaybackController.VIDEO_STALL_RESTART_S
-        const val MAX_VIDEO_STALL_RESTARTS = PlaybackController.MAX_VIDEO_STALL_RESTARTS
-        const val VIDEO_STALL_WINDOW_MS = PlaybackController.VIDEO_STALL_WINDOW_MS
-        const val HEALTH_LOG_MS = PlaybackController.HEALTH_LOG_MS
-        const val CLOCK_RATE_WARN_PPM = PlaybackController.CLOCK_RATE_WARN_PPM
+        const val MAX_ROUTING_RECOVERIES = FilmPlayer.MAX_ROUTING_RECOVERIES
+        const val ROUTING_RECOVERY_DELAY_MS = FilmPlayer.ROUTING_RECOVERY_DELAY_MS
+        const val ROUTING_RECOVERY_RESET_MS = FilmPlayer.ROUTING_RECOVERY_RESET_MS
+        const val VIDEO_STALL_RESTART_S = FilmPlayer.VIDEO_STALL_RESTART_S
+        const val MAX_VIDEO_STALL_RESTARTS = FilmPlayer.MAX_VIDEO_STALL_RESTARTS
+        const val VIDEO_STALL_WINDOW_MS = FilmPlayer.VIDEO_STALL_WINDOW_MS
+        const val HEALTH_LOG_MS = FilmPlayer.HEALTH_LOG_MS
+        const val CLOCK_RATE_WARN_PPM = FilmPlayer.CLOCK_RATE_WARN_PPM
         /** Most frames ExoPlayer may drop in a row before it reports them (diagnostics only). */
         private const val MAX_DROPPED_FRAMES_TO_NOTIFY = 50
     }
@@ -98,7 +98,7 @@ class ExoFilmPlayer(
         private set
     @Volatile override var audioDelayUs: Long = 0
         set(v) {
-            field = v.coerceIn(-PlaybackController.MAX_AUDIO_DELAY_MS * 1000L, PlaybackController.MAX_AUDIO_DELAY_MS * 1000L)
+            field = v.coerceIn(-FilmPlayer.MAX_AUDIO_DELAY_MS * 1000L, FilmPlayer.MAX_AUDIO_DELAY_MS * 1000L)
         }
 
     // Main thread only.
@@ -329,12 +329,12 @@ class ExoFilmPlayer(
         return if (audio.status.value.state == AudioEngine.State.PAUSED && positionUs >= 0) positionUs + audioDelayUs else -1
     }
 
-    override fun videoStats(): VideoEngine.Stats? {
+    override fun videoStats(): VideoStats? {
         val plan = videoPlan ?: return null
         val c = counters
         c?.ensureUpdated()
         val stream = source?.period?.video
-        return VideoEngine.Stats(
+        return VideoStats(
             decoder = decoderName.ifEmpty { plan.decoderName },
             outputLabel = plan.outputLabel,
             outputFormat = "ExoPlayer",

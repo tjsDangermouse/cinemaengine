@@ -4,15 +4,31 @@ import dev.cinemaengine.engine.audio.AudioEngine
 import dev.cinemaengine.engine.audio.OutputPlan
 import dev.cinemaengine.engine.diagnostics.PlaybackFailure
 import dev.cinemaengine.engine.subtitle.SubtitleEngine
-import dev.cinemaengine.engine.video.VideoEngine
+import dev.cinemaengine.engine.video.VideoStats
 import kotlinx.coroutines.flow.StateFlow
 
 /**
  * One film on the Player: audio through [AudioEngine] (the master clock), the picture through
- * either CinemaEngine's own renderer ([PlaybackController]) or ExoPlayer's ([ExoFilmPlayer]),
- * chosen in Settings. The UI talks to this interface only.
+ * ExoPlayer ([ExoFilmPlayer]). CinemaEngine's own video renderer (PlaybackController and
+ * VideoEngine) was removed on 23 Dec 2026, once ExoPlayer had passed the checks on the Fire TV.
+ * The UI talks to this interface only.
  */
 interface FilmPlayer {
+    companion object {
+        const val HEALTH_LOG_MS = 30_000L
+        const val MAX_AUDIO_DELAY_MS = 1_000
+        const val CLOCK_RATE_WARN_PPM = 1_000.0
+        /** Automatic restarts after Fire OS takes the HDMI audio output away (app sent to the background and back, HDMI re-sync). */
+        const val MAX_ROUTING_RECOVERIES = 3
+        const val ROUTING_RECOVERY_DELAY_MS = 1_500L
+        /** Playing this long without losing the output again gives the full number of recoveries back. */
+        const val ROUTING_RECOVERY_RESET_MS = 30_000L
+        /** The decoder showing no picture this long (sound playing, data queued) restarts playback where it is. */
+        const val VIDEO_STALL_RESTART_S = 5
+        const val MAX_VIDEO_STALL_RESTARTS = 2
+        const val VIDEO_STALL_WINDOW_MS = 10 * 60_000L
+    }
+
     val audio: AudioEngine
     val subtitles: SubtitleEngine
 
@@ -33,7 +49,7 @@ interface FilmPlayer {
     var audioDelayUs: Long
 
     /** The picture's counters for the Info panel and the health log; null without video. */
-    fun videoStats(): VideoEngine.Stats?
+    fun videoStats(): VideoStats?
     /** Subtitles' time: the picture's clock, or the last position while paused; -1 = none. */
     fun subtitleClockUs(): Long
 

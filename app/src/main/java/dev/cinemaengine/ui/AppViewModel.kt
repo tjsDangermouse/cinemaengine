@@ -24,7 +24,8 @@ import dev.cinemaengine.engine.video.VideoCapabilityProbe
 import dev.cinemaengine.engine.video.DisplayModeInfo
 import dev.cinemaengine.engine.video.DisplayModeMatcher
 import dev.cinemaengine.engine.video.VideoConfig
-import dev.cinemaengine.engine.video.VideoEngine
+import dev.cinemaengine.engine.video.VideoDecoders
+import dev.cinemaengine.engine.video.VideoStats
 import dev.cinemaengine.engine.video.VideoPacketDrain
 import dev.cinemaengine.engine.video.VideoPlan
 import dev.cinemaengine.engine.video.VideoPlanner
@@ -34,7 +35,6 @@ import dev.cinemaengine.engine.diagnostics.Redact
 import dev.cinemaengine.engine.diagnostics.StoragePaths
 import dev.cinemaengine.engine.nativebridge.NativeBridge
 import dev.cinemaengine.engine.player.ChapterNav
-import dev.cinemaengine.engine.player.PlaybackController
 import dev.cinemaengine.engine.player.ExoFilmPlayer
 import dev.cinemaengine.engine.player.FilmPlayer
 import dev.cinemaengine.engine.source.HttpMediaSource
@@ -161,8 +161,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val receiver: StateFlow<ReceiverFormat?> = _receiver
 
     private var engine: AudioEngine? = null
-    private val _videoStats = MutableStateFlow<VideoEngine.Stats?>(null)
-    val videoStats: StateFlow<VideoEngine.Stats?> = _videoStats
+    private val _videoStats = MutableStateFlow<VideoStats?>(null)
+    val videoStats: StateFlow<VideoStats?> = _videoStats
     /** The video being played on the Player screen: native config + decoder plan. */
     private val _playerVideo = MutableStateFlow<Pair<VideoConfig, VideoPlan>?>(null)
     val playerVideo: StateFlow<Pair<VideoConfig, VideoPlan>?> = _playerVideo
@@ -1216,8 +1216,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     // ------------------------------------------------------------------ display mode (frame-rate matching)
 
     private val prefs = app.getSharedPreferences("player", android.content.Context.MODE_PRIVATE).also {
-        // Settings that no longer exist (the keep-alive redraw, "Close other apps"): drop their saved values.
-        if (it.contains("windowKeepAlive") || it.contains("closeOtherApps")) it.edit().remove("windowKeepAlive").remove("closeOtherApps").apply()
+        // Settings that no longer exist (the keep-alive redraw, "Close other apps", the video renderer): drop their saved values.
+        val gone = listOf("windowKeepAlive", "closeOtherApps", "videoRenderer").filter { k -> it.contains(k) }
+        if (gone.isNotEmpty()) it.edit().apply { gone.forEach { k -> remove(k) } }.apply()
     }
     private val _matchFrameRate = MutableStateFlow(prefs.getBoolean("matchFrameRate", true))
     val matchFrameRate: StateFlow<Boolean> = _matchFrameRate
@@ -1232,17 +1233,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun setMatchResolution(on: Boolean) {
         _matchResolution.value = on
         prefs.edit().putBoolean("matchResolution", on).apply()
-    }
-
-    /** Which renderer presents the Player's picture (Settings > Playback). Audio is always CinemaEngine's. */
-    enum class VideoRenderer(val label: String) { EXOPLAYER("ExoPlayer"), CINEMAENGINE("CinemaEngine") }
-    private val _videoRenderer = MutableStateFlow(
-        runCatching { VideoRenderer.valueOf(prefs.getString("videoRenderer", null) ?: "") }.getOrDefault(VideoRenderer.EXOPLAYER),
-    )
-    val videoRenderer: StateFlow<VideoRenderer> = _videoRenderer
-    fun setVideoRenderer(r: VideoRenderer) {
-        _videoRenderer.value = r
-        prefs.edit().putString("videoRenderer", r.name).apply()
     }
 
     /** The clock in the top bar: 24-hour ("14:35") when on, 12-hour ("2:35 PM") when off. */
@@ -1367,7 +1357,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val audioDelayMs: StateFlow<Int> = _audioDelayMs
 
     fun adjustAudioDelay(stepMs: Int) {
-        val v = (_audioDelayMs.value + stepMs).coerceIn(-PlaybackController.MAX_AUDIO_DELAY_MS, PlaybackController.MAX_AUDIO_DELAY_MS)
+        val v = (_audioDelayMs.value + stepMs).coerceIn(-FilmPlayer.MAX_AUDIO_DELAY_MS, FilmPlayer.MAX_AUDIO_DELAY_MS)
         _audioDelayMs.value = v
         prefs.edit().putInt("audioDelayMs", v).apply()
         player?.audioDelayUs = v * 1000L
@@ -1539,18 +1529,22 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 return error("Audio: ${r.failure}")
             }
         }
-        val v = s.info.video.firstOrNull()
+        // The Player plays films. A file with no picture (a sound-only test file) plays on the
+        // audio test bench instead; its own player was removed with CinemaEngine's video renderer.
+        val v = s.info.video.firstOrNull() ?: run {
+            playerRunning = false
+            return error("This file has no picture. The Player plays films; play a sound-only file on the audio test bench (choose a track and a mode).")
+        }
         // Selects the video stream natively and plans its decoding (Dolby Vision mode set); null = failed.
         fun prepareVideo(): Pair<VideoConfig, VideoPlan>? {
-            if (v == null) return null
             val json = NativeBridge.selectVideo(s.handle, v.index)
             if (!JSONObject(json).optBoolean("ok")) {
                 error("Video: ${JSONObject(json).optString("error")}"); return null
             }
             val config = VideoConfig.parse(json)
             return when (val r = VideoPlanner.plan(
-                config, VideoEngine.decoderCandidates(), hdr10Only = playerHdr10Only,
-                allowSoftware = BuildConfig.DEBUG && VideoEngine.isEmulator(),
+                config, VideoDecoders.candidates(), hdr10Only = playerHdr10Only,
+                allowSoftware = BuildConfig.DEBUG && VideoDecoders.isEmulator(),
             )) {
                 is VideoPlanner.Result.Error -> { error("Video: ${r.message}"); null }
                 is VideoPlanner.Result.Ok -> {
@@ -1564,24 +1558,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
         }
-        // CinemaEngine's own renderer: builds and prepares the video engine; called again by Retry after a decoder failure.
-        val videoFactory: ((() -> Long) -> VideoEngine?)? = if (v == null) null else { clock ->
-            prepareVideo()?.let { (config, plan) ->
-                val ve = VideoEngine(s, config, plan, surface, clock) { engine?.clockSource() ?: "" }
-                if (ve.prepare()) ve else {
-                    val f = ve.stats.value.failure
-                    ve.release()
-                    error("Video: ${f ?: "decoder could not be started"}"); null
-                }
-            }
-        }
-        if (v == null) NativeBridge.selectVideo(s.handle, -1)
         val e = engine ?: AudioEngine(s).also { engine = it }
-        val p: FilmPlayer = if (v != null && _videoRenderer.value == VideoRenderer.EXOPLAYER) {
-            ExoFilmPlayer(getApplication(), s, e, viewModelScope, ::prepareVideo, surface)
-        } else {
-            PlaybackController(s, e, viewModelScope, videoFactory)
-        }
+        val p: FilmPlayer = ExoFilmPlayer(getApplication(), s, e, viewModelScope, ::prepareVideo, surface)
         p.audioDelayUs = _audioDelayMs.value * 1000L
         player = p
         ensureSubtitleOptions(s)
@@ -1595,9 +1573,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             "player", "Playing",
             mapOf(
                 "audio" to "${stream.codecKey.label} via ${audioPlan.mode.label}",
-                "video" to (v?.let { "${it.codec} ${it.width}x${it.height}" } ?: "none"),
+                "video" to "${v.codec} ${v.width}x${v.height}",
                 "display" to (_displayStatus.value ?: "-"),
-                "renderer" to (if (p is ExoFilmPlayer) "ExoPlayer" else "CinemaEngine"),
+                "renderer" to "ExoPlayer",
                 "startUs" to startPts, "paused" to startPaused, "audioDelayMs" to _audioDelayMs.value, "chapters" to s.info.chapters.size,
                 "deviceUptimeMin" to deviceUptimeMin(),
             ),

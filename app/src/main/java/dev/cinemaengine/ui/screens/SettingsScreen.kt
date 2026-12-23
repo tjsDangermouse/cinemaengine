@@ -60,7 +60,7 @@ fun rememberNow(active: Boolean): Long {
 private enum class SettingsGroup { PLAYBACK, DISPLAY, PLEX, DLNA, DIAGNOSTICS, ABOUT }
 
 /** The playback settings, for the explanation shown beside the list. */
-private enum class PlaybackSetting { FRAME_RATE, RESOLUTION, AUDIO_DELAY, RENDERER }
+private enum class PlaybackSetting { FRAME_RATE, RESOLUTION, AUDIO_DELAY }
 
 /**
  * Settings: playback options (on/off and values), Plex account and servers, DLNA servers, and
@@ -80,7 +80,6 @@ fun SettingsScreen(vm: AppViewModel) {
     val matchRate by vm.matchFrameRate.collectAsState()
     val matchRes by vm.matchResolution.collectAsState()
     val delayMs by vm.audioDelayMs.collectAsState()
-    val renderer by vm.videoRenderer.collectAsState()
     val clock24h by vm.clock24h.collectAsState()
     val first = remember { FocusRequester() }
     InitialFocus(first, Unit)
@@ -114,16 +113,6 @@ fun SettingsScreen(vm: AppViewModel) {
                     "${if (delayMs > 0) "+" else ""}$delayMs ms",
                     onStep = { vm.adjustAudioDelay(it * AUDIO_DELAY_STEP_MS) }, onOk = { vm.adjustAudioDelay(-delayMs) },
                     modifier = row.explains(PlaybackSetting.AUDIO_DELAY),
-                )
-                SettingAction(
-                    "Video renderer", "OK to switch; applies from the next film",
-                    {
-                        vm.setVideoRenderer(
-                            if (renderer == AppViewModel.VideoRenderer.EXOPLAYER) AppViewModel.VideoRenderer.CINEMAENGINE
-                            else AppViewModel.VideoRenderer.EXOPLAYER,
-                        )
-                    },
-                    row.explains(PlaybackSetting.RENDERER), value = renderer.label,
                 )
             }
 
@@ -250,12 +239,6 @@ private fun PlaybackHelp(s: PlaybackSetting) {
             SectionTitle("Audio delay")
             Note("Lip-sync adjustment, in steps of $AUDIO_DELAY_STEP_MS ms, up to ±1000 ms. Positive: the sound plays later than the picture.", Palette.Text)
             Note("Kept between films. Also in the Player's Audio panel, to adjust while watching.")
-        }
-        PlaybackSetting.RENDERER -> {
-            SectionTitle("Video renderer")
-            Note("ExoPlayer (default): the picture is decoded and timed by ExoPlayer's video renderer, as in Plex and most Android TV apps. Sound, Dolby Vision handling and subtitles stay CinemaEngine's.", Palette.Text)
-            Note("CinemaEngine: the app's own video renderer, kept for comparison while ExoPlayer is being proven. It needs an invisible redraw to avoid a freeze on this Fire TV.")
-            Note("Applies from the next film.")
         }
     }
 }

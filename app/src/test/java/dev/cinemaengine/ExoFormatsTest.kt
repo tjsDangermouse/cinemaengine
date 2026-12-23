@@ -11,7 +11,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 
-/** What ExoPlayer is told about the video: the same decoder setup VideoEngine.buildFormat used. */
+/** What ExoPlayer is told about the video: the same decoder setup the removed VideoEngine.buildFormat used. */
 @UnstableApi
 class ExoFormatsTest {
     private val fireTv = listOf(

@@ -11,7 +11,7 @@ import dev.cinemaengine.engine.video.VideoPlanner
 
 /**
  * ExoPlayer [Format]s for the streams CinemaEngine demuxes. The video format carries what our own
- * decoder setup used (VideoEngine.buildFormat): the planned decoder's MIME type (Dolby Vision
+ * decoder setup used (the removed VideoEngine.buildFormat): the planned decoder's MIME type (Dolby Vision
  * decisions stay ours), Annex-B parameter sets, frame rate, colour and HDR static metadata.
  */
 @UnstableApi

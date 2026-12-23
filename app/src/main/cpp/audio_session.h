@@ -65,7 +65,7 @@ public:
     // Repositions to posUs (relative to the container's start time) at the keyframe at or before
     // it. accurate: audio packets that end before the target are dropped, so audio (and with it
     // the clock) starts at the target rather than at the keyframe; the video side drops the
-    // decoded frames before it (VideoEngine preroll).
+    // decoded frames before it (ExoPlayer skips them).
     bool seekUs(int64_t posUs, bool accurate);
     std::string lastError() const;
     std::string statsJson() const;

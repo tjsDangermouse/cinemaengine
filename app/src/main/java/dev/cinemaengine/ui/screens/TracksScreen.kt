@@ -52,7 +52,8 @@ fun TracksScreen(vm: AppViewModel) {
         Column(Modifier.width(400.dp).verticalScroll(rememberScrollState())) {
             ScreenTitle(vm.sourceName)
             val default = info.audio.firstOrNull { it.isDefault } ?: info.audio.firstOrNull()
-            if (default != null) {
+            // The Player plays films; a sound-only file plays on the audio test bench below.
+            if (default != null && info.video.isNotEmpty()) {
                 FocusButton(
                     "Play film",
                     { vm.playFilm(default) },

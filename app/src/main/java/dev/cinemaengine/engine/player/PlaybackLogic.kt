@@ -63,54 +63,6 @@ object RebufferPolicy {
 }
 
 /**
- * A/V error from Fire OS's render reports (MediaCodec.OnFrameRenderedListener): each report gives
- * the system time a frame was shown; the audio clock at that moment, plus the user's audio delay,
- * is where it should have been. Positive = picture late. Kept over a sliding window of reports.
- *
- * Diagnostic only: on the Fire TV Stick 4K Plus the offset these reports give is steady while
- * playing but changes by tens of ms with every pause or restart (94-190 ms seen), so it is not
- * taken as the picture's real timing and nothing is corrected or warned from it.
- */
-class SyncMonitor(private val window: Int = 240) {
-    private val errors = ArrayDeque<Long>()
-    private var sum = 0L
-    var frames = 0L
-        private set
-    /**
-     * Mean error once two full windows have passed since the last reset (the first window can
-     * include the display-lag compensation settling), to show drift since then.
-     */
-    var baselineUs: Long? = null
-        private set
-
-    fun reset() {
-        errors.clear(); sum = 0; frames = 0; baselineUs = null
-    }
-
-    fun add(errorUs: Long) {
-        errors.addLast(errorUs); sum += errorUs; frames++
-        if (errors.size > window) sum -= errors.removeFirst()
-        if (baselineUs == null && frames >= 2L * window) baselineUs = meanUs()
-    }
-
-    fun meanUs(): Long = if (errors.isEmpty()) 0 else sum / errors.size
-    fun maxAbsUs(): Long = errors.maxOfOrNull { abs(it) } ?: 0
-    fun driftUs(): Long = baselineUs?.let { meanUs() - it } ?: 0
-    val count: Int get() = errors.size
-
-    companion object {
-        /**
-         * A/V error of a frame with presentation time [ptsUs] shown at [renderedNs], given the audio
-         * clock [clockNowUs] read at [nowNs] and the user's audio delay (positive = audio later).
-         */
-        fun frameErrorUs(ptsUs: Long, renderedNs: Long, clockNowUs: Long, nowNs: Long, audioDelayUs: Long): Long {
-            val clockAtRenderUs = clockNowUs - (nowNs - renderedNs) / 1000
-            return (clockAtRenderUs + audioDelayUs) - ptsUs
-        }
-    }
-}
-
-/**
  * Audio clock drift against the system clock: how fast media time advances per second of real time
  * while playing, in parts per million. A healthy HDMI/AudioTrack path stays within a few hundred ppm.
  */

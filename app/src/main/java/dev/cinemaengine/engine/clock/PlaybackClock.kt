@@ -4,8 +4,8 @@ import android.media.AudioTimestamp
 import android.media.AudioTrack
 
 /**
- * Media clock interface. The audio clock is the master; video is presented against it
- * (with the user's audio delay applied by the player), and SyncMonitor measures the result.
+ * Media clock interface. The audio clock is the master; ExoPlayer presents the video against it
+ * (with the user's audio delay applied by the player).
  */
 interface PlaybackClock {
     /** Media position in microseconds, or -1 when unknown. */

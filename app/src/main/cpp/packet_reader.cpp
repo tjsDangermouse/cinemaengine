@@ -125,7 +125,10 @@ int64_t PacketReader::spanUsLocked(const Queue& q, int streamIndex) const {
 
 bool PacketReader::wantMoreLocked() const {
     int64_t total = audioQ_.bytes + videoQ_.bytes;
+    // Each selected stream has 50 s queued (the smaller span): a file whose audio is sparse near
+    // the start (Sintel: 9 audio packets in the first 52 s of video) still gets its audio.
     int64_t ahead = std::max(spanUsLocked(audioQ_, audio_), spanUsLocked(videoQ_, video_));
+    if (audio_ >= 0 && video_ >= 0) ahead = std::min(spanUsLocked(audioQ_, audio_), spanUsLocked(videoQ_, video_));
     if (total < kSoftLimitBytes && ahead < kMaxAheadUs) return true;
     // Over a limit, read only for a stream that has nothing queued; the hard limit in run()
     // turns a pathological interleave into a reported error instead of unbounded memory.

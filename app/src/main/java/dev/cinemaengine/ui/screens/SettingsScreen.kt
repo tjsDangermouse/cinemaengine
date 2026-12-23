@@ -60,7 +60,7 @@ fun rememberNow(active: Boolean): Long {
 private enum class SettingsGroup { PLAYBACK, PLEX, DLNA, DIAGNOSTICS, ABOUT }
 
 /** The playback settings, for the explanation shown beside the list. */
-private enum class PlaybackSetting { FRAME_RATE, RESOLUTION, AUDIO_DELAY, CLOSE_APPS }
+private enum class PlaybackSetting { FRAME_RATE, RESOLUTION, AUDIO_DELAY, CLOSE_APPS, RENDERER }
 
 /**
  * Settings: playback options (on/off and values), Plex account and servers, DLNA servers, and
@@ -81,6 +81,7 @@ fun SettingsScreen(vm: AppViewModel) {
     val matchRes by vm.matchResolution.collectAsState()
     val delayMs by vm.audioDelayMs.collectAsState()
     val closeApps by vm.closeOtherApps.collectAsState()
+    val renderer by vm.videoRenderer.collectAsState()
     val first = remember { FocusRequester() }
     InitialFocus(first, Unit)
     var group by remember { mutableStateOf(SettingsGroup.PLAYBACK) }
@@ -117,6 +118,16 @@ fun SettingsScreen(vm: AppViewModel) {
                 SettingToggle(
                     "Close other apps when a film starts", "Frees the memory apps in the background hold",
                     closeApps, vm::setCloseOtherApps, row.explains(PlaybackSetting.CLOSE_APPS),
+                )
+                SettingAction(
+                    "Video renderer", "OK to switch; applies from the next film",
+                    {
+                        vm.setVideoRenderer(
+                            if (renderer == AppViewModel.VideoRenderer.EXOPLAYER) AppViewModel.VideoRenderer.CINEMAENGINE
+                            else AppViewModel.VideoRenderer.EXOPLAYER,
+                        )
+                    },
+                    row.explains(PlaybackSetting.RENDERER), value = renderer.label,
                 )
             }
 
@@ -236,6 +247,12 @@ private fun PlaybackHelp(s: PlaybackSetting) {
             Note("Asks Android to close the background processes of every app on the home screen (Plex, Netflix, Prime Video…) as a film starts. The Fire TV has little memory to spare, and apps left open hold a lot of it.", Palette.Text)
             Note("Apps in use (music playing) and Fire TV's own services are not closed. A closed app opens from the start next time; watch progress kept by its service is not affected.")
             Note("The diagnostic log records how much memory it freed.")
+        }
+        PlaybackSetting.RENDERER -> {
+            SectionTitle("Video renderer")
+            Note("ExoPlayer (default): the picture is decoded and timed by ExoPlayer's video renderer, as in Plex and most Android TV apps. Sound, Dolby Vision handling and subtitles stay CinemaEngine's.", Palette.Text)
+            Note("CinemaEngine: the app's own video renderer, kept for comparison while ExoPlayer is being proven. It needs an invisible redraw to avoid a freeze on this Fire TV.")
+            Note("Applies from the next film.")
         }
     }
 }

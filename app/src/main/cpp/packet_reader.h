@@ -13,8 +13,8 @@
 // One reader thread per session. It owns av_read_frame once started and sorts packets of the
 // selected audio and video streams into two queues; every other stream is discarded by FFmpeg.
 //
-// Bounds: the reader pauses when both queues together hold kSoftLimitBytes, or either holds
-// kMaxAheadUs of playing time, unless a selected
+// Bounds: the reader pauses when both queues together hold kSoftLimitBytes, or every selected
+// queue holds kMaxAheadUs of playing time, unless a selected
 // stream's queue is empty (then it keeps reading, so a large interleave can never block the other
 // stream), up to kHardLimitBytes, which is reported as an error rather than growing further.
 class PacketReader {

@@ -32,11 +32,11 @@ import kotlin.math.abs
  */
 class PlaybackController(
     private val session: EngineSession,
-    val audio: AudioEngine,
+    override val audio: AudioEngine,
     private val scope: CoroutineScope,
     /** Creates (and prepares) the video engine; null result = failed, see the log. Null factory = no video. */
     private val videoFactory: ((clockUs: () -> Long) -> VideoEngine?)?,
-) {
+) : FilmPlayer {
     companion object {
         const val VIDEO_PREROLL_TIMEOUT_MS = 15_000L
         const val CLOCK_STALL_MS = 5_000L
@@ -56,51 +56,53 @@ class PlaybackController(
 
     /** What playback is waiting for right now, with elapsed time and limit; null when nothing. */
     private val _phase = MutableStateFlow<String?>(null)
-    val phase: StateFlow<String?> = _phase
+    override val phase: StateFlow<String?> = _phase
 
     /** A failure the controller itself detected or a step failed (audio/video engines report their own). */
     private val _failure = MutableStateFlow<PlaybackFailure?>(null)
-    val failure: StateFlow<PlaybackFailure?> = _failure
+    override val failure: StateFlow<PlaybackFailure?> = _failure
 
     /** A non-fatal warning (the audio clock's rate is off), null when fine. */
     private val _warning = MutableStateFlow<String?>(null)
-    val warning: StateFlow<String?> = _warning
+    override val warning: StateFlow<String?> = _warning
 
     private val _clockDriftPpm = MutableStateFlow<Double?>(null)
-    val clockDriftPpm: StateFlow<Double?> = _clockDriftPpm
+    override val clockDriftPpm: StateFlow<Double?> = _clockDriftPpm
 
     @Volatile var video: VideoEngine? = null
         private set
 
     /** The film's subtitles; drawn by the screen against [subtitleClockUs]. */
-    val subtitles = SubtitleEngine(session)
+    override val subtitles = SubtitleEngine(session)
+
+    override fun videoStats(): VideoEngine.Stats? = video?.stats?.value
 
     /**
      * The time the subtitles are drawn for: the picture's clock (audio plus the user's delay), and
      * the last position while paused, so a line stays up when the film is paused. -1 = none.
      */
-    fun subtitleClockUs(): Long {
+    override fun subtitleClockUs(): Long {
         val c = presentationClockUs()
         if (c >= 0) return c
         return if (audio.status.value.state == AudioEngine.State.PAUSED && positionUs >= 0) positionUs + audioDelayUs else -1
     }
 
     /** Positive = sound later relative to the picture (the picture is shown earlier against the audio clock). */
-    @Volatile var audioDelayUs: Long = 0
+    @Volatile override var audioDelayUs: Long = 0
         set(v) {
             field = v.coerceIn(-MAX_AUDIO_DELAY_MS * 1000L, MAX_AUDIO_DELAY_MS * 1000L)
         }
 
     /** The last known position (stream clock); kept while paused, seeking or failed. */
-    @Volatile var positionUs: Long = -1
+    @Volatile override var positionUs: Long = -1
         private set
 
     /** Whether the user wants the film paused; kept across a restart (the app coming back, Retry). */
-    @Volatile var wantsPaused: Boolean = false
+    @Volatile override var wantsPaused: Boolean = false
         private set
 
     /** True while the controller is restarting after the HDMI audio output went away (the screen hides that failure meanwhile). */
-    @Volatile var recoveringAudio: Boolean = false
+    @Volatile override var recoveringAudio: Boolean = false
         private set
     private val videoStallRestartsMs = ArrayDeque<Long>()
     private var routingRecoveries = 0
@@ -139,7 +141,7 @@ class PlaybackController(
     // ------------------------------------------------------------------ operations
 
     /** Prepares audio and video and starts at [startPtsUs] (stream clock; <= start = from the beginning). */
-    fun start(plan: OutputPlan, streamIndex: Int, startPtsUs: Long, paused: Boolean = false) = launchOp("start") {
+    override fun start(plan: OutputPlan, streamIndex: Int, startPtsUs: Long, paused: Boolean) = launchOp("start") {
         audioPlan = plan
         audioStream = streamIndex
         positionUs = startPtsUs.coerceAtLeast(startTimeUs)
@@ -153,7 +155,7 @@ class PlaybackController(
         startWatch()
     }
 
-    fun pauseResume() {
+    override fun pauseResume() {
         when (audio.status.value.state) {
             AudioEngine.State.PAUSED -> { wantsPaused = false; audio.resume() }
             AudioEngine.State.PLAYING, AudioEngine.State.BUFFERING -> { wantsPaused = true; audio.pause() }
@@ -162,12 +164,12 @@ class PlaybackController(
     }
 
     /** Seeks by [deltaUs] from the current position (or from a seek still in progress). */
-    fun seekBy(deltaUs: Long) {
+    override fun seekBy(deltaUs: Long) {
         val from = pendingSeekUs.takeIf { it >= 0 } ?: positionUs.takeIf { it >= 0 } ?: return
         seekTo(from + deltaUs)
     }
 
-    fun seekTo(ptsUs: Long) {
+    override fun seekTo(ptsUs: Long) {
         val max = if (durationUs > 0) startTimeUs + durationUs - 1_000_000 else Long.MAX_VALUE
         val target = ptsUs.coerceIn(startTimeUs, max.coerceAtLeast(startTimeUs))
         pendingSeekUs = target
@@ -178,18 +180,18 @@ class PlaybackController(
         }
     }
 
-    fun nextChapter() {
+    override fun nextChapter() {
         val pos = positionUs.takeIf { it >= 0 } ?: return
         ChapterNav.next(session.info.chapters, pos)?.let { seekTo(it.startUs) }
     }
 
-    fun previousChapter() {
+    override fun previousChapter() {
         val pos = positionUs.takeIf { it >= 0 } ?: return
         ChapterNav.previous(session.info.chapters, pos)?.let { seekTo(it.startUs) }
     }
 
     /** Switches to another audio stream at the current position (new output plan, new AudioTrack). */
-    fun switchAudio(plan: OutputPlan, streamIndex: Int) = launchOp("audio switch") {
+    override fun switchAudio(plan: OutputPlan, streamIndex: Int) = launchOp("audio switch") {
         val pos = positionUs
         val paused = audio.status.value.state == AudioEngine.State.PAUSED
         DiagnosticsLog.i("player", "Switching audio", mapOf("from" to audioStream, "to" to streamIndex, "mode" to plan.mode.label, "atUs" to pos))
@@ -205,7 +207,7 @@ class PlaybackController(
     }
 
     /** After a failure: rebuild the engines and continue from the last position. */
-    fun retry() = launchOp("retry") { retryLocked() }
+    override fun retry() = launchOp("retry") { retryLocked() }
 
     private suspend fun retryLocked() {
         val reader = runCatching { JSONObject(NativeBridge.stats(session.handle)).optJSONObject("reader") }.getOrNull()
@@ -240,7 +242,7 @@ class PlaybackController(
         }
     }
 
-    fun release() {
+    override fun release() {
         released = true
         watchJob?.cancel()
         watchJob = null

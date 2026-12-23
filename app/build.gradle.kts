@@ -144,6 +144,7 @@ dependencies {
     implementation(libs.androidx.tv.material)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.androidx.security.crypto)
+    implementation(libs.media3.exoplayer)
     debugImplementation(libs.androidx.compose.ui.tooling)
 
     testImplementation(libs.junit)

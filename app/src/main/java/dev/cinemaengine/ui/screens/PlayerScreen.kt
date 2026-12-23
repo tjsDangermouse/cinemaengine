@@ -69,14 +69,11 @@ import dev.cinemaengine.ui.Palette
 import dev.cinemaengine.ui.PillButton
 import dev.cinemaengine.ui.TechTags
 import kotlinx.coroutines.delay
-import androidx.compose.ui.draw.drawBehind
 import kotlinx.coroutines.launch
 
 private const val OVERLAY_MS = 6000L
 /** Longest the start stays covered by the loading ring before the player shows what it is waiting for. */
 private const val START_COVER_MS = 30_000L
-/** How often the Player redraws its invisible corner, so the window never goes quiet (see keepAlive). */
-private const val WINDOW_KEEP_ALIVE_MS = 5_000L
 
 /** The panel open over the film, if any. */
 private enum class PlayerPanel {
@@ -276,26 +273,6 @@ fun PlayerScreen(vm: AppViewModel) {
             },
             // Sized to the film (e.g. 2.39:1 is letterboxed), not stretched to the screen.
             modifier = Modifier.align(Alignment.Center).aspectRatio(aspect),
-        )
-
-        // Keeps the app's window from going quiet during a film: on the Fire TV, the first window
-        // frame after 15-18 minutes without one (the controls appearing on Up) stalled the
-        // compositor for 8-14 s, freezing the picture and the screen (22 Dec, four films, at
-        // 23.976 and 60 Hz). An invisible 2 dp corner is redrawn every few seconds; drawing only
-        // (the state is read in the draw lambda), no recomposition.
-        // Test switch (prefs "windowKeepAlive", set over adb, not in Settings): off checks whether
-        // the frame-rate declaration in VideoEngine alone prevents the freeze.
-        val keepAliveOn = remember { vm.windowKeepAlive }
-        val keepAlive = androidx.compose.runtime.produceState(0) {
-            while (keepAliveOn) {
-                delay(WINDOW_KEEP_ALIVE_MS)
-                value++
-            }
-        }
-        Box(
-            Modifier.align(Alignment.TopStart).size(2.dp).drawBehind {
-                drawRect(Color.Black.copy(alpha = if (keepAlive.value % 2 == 0) 0.01f else 0.02f))
-            },
         )
 
         SubtitleOverlay(

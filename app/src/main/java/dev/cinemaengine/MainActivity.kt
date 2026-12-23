@@ -84,7 +84,16 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /**
+     * Only when it changes: every addFlags/clearFlags, even with the flag already set, makes the
+     * window send a relayout to the window manager. Called from the composition, which re-runs with
+     * every 250 ms status update, it sent ~4 relayouts a second through a whole film, and on the
+     * Fire TV the first frame drawn after 15-20 minutes of that stalled the window manager and the
+     * compositor for 4-19 s (22 Dec). Plex sets the flag once.
+     */
     fun setKeepScreenOn(on: Boolean) {
+        val isOn = window.attributes.flags and WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON != 0
+        if (on == isOn) return
         if (on) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
@@ -93,7 +102,8 @@ class MainActivity : ComponentActivity() {
     private fun AppRoot(vm: AppViewModel) {
         val screen by vm.screen.collectAsState()
         val status by vm.status.collectAsState()
-        setKeepScreenOn(status.state == AudioEngine.State.PLAYING || status.state == AudioEngine.State.PAUSED || status.state == AudioEngine.State.BUFFERING)
+        val keepOn = status.state == AudioEngine.State.PLAYING || status.state == AudioEngine.State.PAUSED || status.state == AudioEngine.State.BUFFERING
+        androidx.compose.runtime.LaunchedEffect(keepOn) { setKeepScreenOn(keepOn) }
         val modeId by vm.preferredDisplayModeId.collectAsState()
         androidx.compose.runtime.LaunchedEffect(modeId) {
             // Frame-rate matching: 0 hands the choice back to the system (the user's Fire TV setting).

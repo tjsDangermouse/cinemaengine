@@ -297,6 +297,8 @@ fun PlexCard(
         scale = ClickableSurfaceDefaults.scale(focusedScale = CARD_FOCUS_SCALE),
     ) {
         Column {
+            // No clip of its own: the card's shape rounds the corners already, and a top-corners-only
+            // clip can't use Android 11's fast clipping, so it slowed every frame of the grid (23 Dec).
             // The picture's height follows the card's laid-out width, not [width]: a grid cell
             // stretches the card wider than [width], and a fixed height then made the 2:3 poster
             // box too short, so Crop cut off its top and bottom (where the title usually is).

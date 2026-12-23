@@ -62,7 +62,7 @@ fun TopNav(vm: AppViewModel, selected: NavTab?, modifier: Modifier = Modifier, s
         modifier.fillMaxWidth().padding(start = ScreenStart, end = 28.dp, top = 14.dp).height(40.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Image(painterResource(dev.cinemaengine.R.drawable.logo), "CinemaEngine", Modifier.width(182.dp))
+        Image(painterResource(dev.cinemaengine.R.drawable.logo), "CinemaEngine", Modifier.width(220.dp))
         Spacer(Modifier.width(44.dp))
         // Pages below the tabs (a film's page) show the logo and clock only.
         if (showTabs) Row(

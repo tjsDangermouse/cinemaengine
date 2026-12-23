@@ -312,16 +312,7 @@ fun PlexCard(
                 if (path.isEmpty()) {
                     Text(item.title, fontSize = 14.sp, color = Palette.Muted, modifier = Modifier.align(Alignment.Center).padding(8.dp), maxLines = 4)
                 }
-                item.progress?.let { p ->
-                    Box(Modifier.align(Alignment.BottomStart).fillMaxWidth().height(4.dp).background(Palette.Background.copy(alpha = 0.7f))) {
-                        Box(Modifier.fillMaxWidth(p).height(4.dp).background(Palette.Accent))
-                    }
-                }
-                if (item.watched && item.progress == null) {
-                    Box(Modifier.align(Alignment.TopEnd).padding(6.dp).size(22.dp).clip(RoundedCornerShape(11.dp)).background(Palette.Accent)) {
-                        Text("✓", fontSize = 13.sp, color = Palette.Background, modifier = Modifier.align(Alignment.Center))
-                    }
-                }
+                CardMarks(item)
             }
             Column(Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
                 Text(

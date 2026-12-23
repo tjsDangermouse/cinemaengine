@@ -5,7 +5,13 @@ package dev.cinemaengine.ui
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -252,18 +258,14 @@ private fun HomeCard(
 
 /** A card's picture, or its title in grey until (or unless) the picture loads. */
 @Composable
-private fun CardPicture(server: PlexServer?, item: PlexItem, modifier: Modifier) {
+private fun CardPicture(server: PlexServer?, item: PlexItem, modifier: Modifier, progress: Boolean = true) {
     Box(modifier.background(Palette.Panel)) {
         Text(
             item.title, fontSize = 12.sp, color = Palette.Muted, textAlign = TextAlign.Center, maxLines = 3, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.align(Alignment.Center).padding(10.dp),
         )
         PlexArtwork(server, stillPath(item), WIDE, Modifier.fillMaxSize())
-        if (item.watched && item.progress == null) {
-            Box(Modifier.align(Alignment.TopEnd).padding(6.dp).size(20.dp).clip(RoundedCornerShape(10.dp)).background(Palette.Accent)) {
-                Text("✓", fontSize = 12.sp, color = Palette.Background, modifier = Modifier.align(Alignment.Center))
-            }
-        }
+        CardMarks(item, progress)
     }
 }
 
@@ -289,6 +291,7 @@ fun ContinueCard(
             CardPicture(
                 server, item,
                 Modifier.padding(4.dp).fillMaxHeight().weight(0.49f).clip(RoundedCornerShape(topStart = 6.dp, bottomStart = 6.dp)),
+                progress = false, // the card draws its own bar beside the picture
             )
             androidx.compose.foundation.layout.Column(
                 Modifier.weight(0.51f).fillMaxHeight().padding(start = 18.dp, end = 20.dp),
@@ -366,18 +369,72 @@ fun PersonCard(server: PlexServer?, person: dev.cinemaengine.provider.plex.PlexP
     }
 }
 
-/** Resume progress along the bottom, and a tick for watched items. */
+/** A show's or season's episodes not yet watched, or null for anything else (or without counts). */
+val PlexItem.unwatchedEpisodes: Int?
+    get() = if (type == "show" || type == "season") leafCount?.takeIf { it > 0 }?.let { (it - (viewedLeafCount ?: 0)).coerceAtLeast(0) } else null
+
+/**
+ * The watched state on a card's picture, readable from across the room:
+ *  - started: a gold bar along the bottom showing how far ([progress] false leaves it to the card);
+ *  - watched: a gold disc with a dark tick, top right;
+ *  - not watched: a gold corner, top right;
+ *  - a show or season: the number of episodes left to watch in a gold badge, or the tick when all are watched.
+ * Collections and other items get no mark.
+ */
 @Composable
-fun BoxScope.CardMarks(item: PlexItem) {
-    item.progress?.let { p ->
-        Box(Modifier.align(Alignment.BottomStart).fillMaxWidth().height(4.dp).background(Color.Black.copy(alpha = 0.6f))) {
-            Box(Modifier.fillMaxWidth(p).height(4.dp).background(Palette.Accent))
+fun BoxScope.CardMarks(item: PlexItem, progress: Boolean = true) {
+    val p = item.progress
+    if (p != null && progress) {
+        Box(Modifier.align(Alignment.BottomStart).fillMaxWidth().height(6.dp).background(Color.Black.copy(alpha = 0.65f))) {
+            Box(Modifier.fillMaxWidth(p).height(6.dp).background(Palette.Accent))
         }
     }
-    if (item.watched && item.progress == null) {
-        Box(Modifier.align(Alignment.TopEnd).padding(6.dp).size(20.dp).clip(RoundedCornerShape(10.dp)).background(Palette.Accent)) {
-            Text("✓", fontSize = 12.sp, color = Palette.Background, modifier = Modifier.align(Alignment.Center))
+    val left = item.unwatchedEpisodes
+    when {
+        left != null -> if (left == 0) WatchedTick() else EpisodesLeft(left)
+        !item.isPlayable || p != null -> {}
+        item.watched -> WatchedTick()
+        else -> UnwatchedCorner()
+    }
+}
+
+@Composable
+private fun BoxScope.WatchedTick() {
+    Canvas(Modifier.align(Alignment.TopEnd).padding(7.dp).size(28.dp)) {
+        drawCircle(Color.Black.copy(alpha = 0.55f), radius = size.minDimension / 2)
+        drawCircle(Palette.Accent, radius = size.minDimension / 2 - 1.5.dp.toPx())
+        val w = size.width
+        val tick = Path().apply {
+            moveTo(w * 0.28f, w * 0.52f)
+            lineTo(w * 0.44f, w * 0.67f)
+            lineTo(w * 0.73f, w * 0.36f)
         }
+        drawPath(tick, Palette.Background, style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+    }
+}
+
+@Composable
+private fun BoxScope.UnwatchedCorner() {
+    Canvas(Modifier.align(Alignment.TopEnd).size(34.dp)) {
+        val corner = Path().apply {
+            moveTo(0f, 0f)
+            lineTo(size.width, 0f)
+            lineTo(size.width, size.height)
+            close()
+        }
+        drawPath(corner, Palette.Accent)
+    }
+}
+
+@Composable
+private fun BoxScope.EpisodesLeft(n: Int) {
+    Box(
+        Modifier.align(Alignment.TopEnd).padding(7.dp).height(28.dp).widthIn(min = 28.dp)
+            .border(1.5.dp, Color.Black.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(14.dp)).background(Palette.Accent).padding(horizontal = 8.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(if (n > 999) "999+" else n.toString(), fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Palette.Background, lineHeight = 14.sp)
     }
 }
 

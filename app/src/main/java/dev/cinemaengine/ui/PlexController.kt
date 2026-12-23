@@ -538,6 +538,40 @@ class PlexController(private val app: Application, private val scope: CoroutineS
         loadMore(path)
     }
 
+    /**
+     * Reads [ratingKeys] again (a film or episode just watched or marked, and its season and show)
+     * and puts their watched state and resume point into every grid and search result already
+     * loaded. Grids are kept for the whole run, so without this a film watched from the Library
+     * still showed as not watched there. Items are changed in place, so a grid keeps its position.
+     */
+    private suspend fun refreshWatchState(server: PlexServer, ratingKeys: List<String>) {
+        val fresh = withContext(Dispatchers.IO) {
+            ratingKeys.filter { it.isNotEmpty() }.distinct().mapNotNull { rk ->
+                runCatching { server.metadata(rk) }
+                    .onFailure { DiagnosticsLog.w("plex", "Watched state not refreshed: ${message(it)}", mapOf("ratingKey" to rk)) }
+                    .getOrNull()
+            }.associateBy { it.ratingKey }
+        }
+        if (fresh.isEmpty() || _server.value?.machineId != server.machineId) return
+        fun patch(items: List<PlexItem>): List<PlexItem> =
+            if (items.none { it.ratingKey in fresh }) items
+            else items.map { old ->
+                fresh[old.ratingKey]?.let { f ->
+                    old.copy(
+                        viewCount = f.viewCount, viewOffsetMs = f.viewOffsetMs,
+                        leafCount = f.leafCount ?: old.leafCount, viewedLeafCount = f.viewedLeafCount ?: old.viewedLeafCount,
+                    )
+                } ?: old
+            }
+        _browse.update { map ->
+            map.mapValues { (_, st) ->
+                val items = patch(st.items)
+                if (items === st.items) st else st.copy(items = items).also { c -> c.focusIndex = st.focusIndex }
+            }
+        }
+        _search.update { s -> s.copy(hubs = s.hubs?.map { h -> h.copy(items = patch(h.items)) }) }
+    }
+
     /** A film or episode opens its detail page; shows, seasons and collections open their children. */
     fun openItem(item: PlexItem) {
         if (item.isPlayable) openDetail(item.ratingKey, item)
@@ -717,6 +751,8 @@ class PlexController(private val app: Application, private val scope: CoroutineS
             updateDetail(rk) { it.copy(notice = r.fold({ if (watched) "Marked as watched" else "Marked as unwatched" }, { e -> "Could not change the watched state: ${message(e)}" })) }
             reloadDetail(rk)
             loadHome()
+            val item = _details.value[rk]?.item
+            if (r.isSuccess) refreshWatchState(server, listOfNotNull(rk, item?.parentRatingKey, item?.grandparentRatingKey))
         }
     }
 
@@ -840,6 +876,7 @@ class PlexController(private val app: Application, private val scope: CoroutineS
                 loadHome()
                 if (np.parentRatingKey.isNotEmpty()) refreshBrowse("/library/metadata/${np.parentRatingKey}/children")
                 if (np.grandparentRatingKey.isNotEmpty()) refreshBrowse("/library/metadata/${np.grandparentRatingKey}/children")
+                refreshWatchState(np.server, listOf(np.ratingKey, np.parentRatingKey, np.grandparentRatingKey))
             }
         }
     }

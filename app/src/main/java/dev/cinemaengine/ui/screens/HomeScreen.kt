@@ -59,6 +59,7 @@ import dev.cinemaengine.ui.ScreenStart
 import dev.cinemaengine.ui.StillCard
 import dev.cinemaengine.ui.TopNav
 import dev.cinemaengine.ui.shortDuration
+import dev.cinemaengine.ui.remainingLine
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -380,7 +381,17 @@ private fun Hero(item: PlexItem, detail: PlexController.DetailState?, server: Pl
         item.durationMs?.takeIf { it >= 60_000 }?.let { shortDuration(it) },
         item.contentRating.takeIf { it.isNotEmpty() },
     ).joinToString("  ·  ")
-    if (meta.isNotEmpty()) Text(meta, fontSize = 17.sp, color = Palette.Text, modifier = Modifier.padding(top = 2.dp))
+    Row(Modifier.padding(top = 2.dp)) {
+        // The watched state first: gold when watched or started, grey when not yet watched.
+        val started = remainingLine(item)
+        val (state, color) = when {
+            started != null -> started to Palette.Accent
+            item.watched -> "✓  Watched" to Palette.Accent
+            else -> "Not watched" to Palette.Muted
+        }
+        Text(state, fontSize = 17.sp, fontWeight = FontWeight.Medium, color = color)
+        if (meta.isNotEmpty()) Text("  ·  $meta", fontSize = 17.sp, color = Palette.Text)
+    }
     dev.cinemaengine.ui.TechTags(techTags(detail?.takeIf { it.full }, item.media.firstOrNull()), Modifier.padding(top = 8.dp, bottom = 2.dp))
     if (item.ratings.isNotEmpty()) Ratings(item.ratings)
     if (item.summary.isNotEmpty()) {

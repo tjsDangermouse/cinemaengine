@@ -67,6 +67,10 @@ import dev.cinemaengine.ui.InitialFocus
 import dev.cinemaengine.ui.LoadingRing
 import dev.cinemaengine.ui.Palette
 import dev.cinemaengine.ui.PillButton
+import dev.cinemaengine.ui.PlexArtwork
+import dev.cinemaengine.ui.WIDE
+import dev.cinemaengine.provider.plex.PlexServer
+import androidx.compose.ui.draw.clip
 import dev.cinemaengine.ui.TechTags
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -96,6 +100,8 @@ fun PlayerScreen(vm: AppViewModel) {
     val phase by vm.playerPhase.collectAsState()
     val playerFailure by vm.playerFailure.collectAsState()
     val stream by vm.selected.collectAsState()
+    val upNext by vm.upNext.collectAsState()
+    val server by vm.plex.server.collectAsState()
     var panel by remember { mutableStateOf<PlayerPanel?>(null) }
 
     var lastKeyMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -197,19 +203,32 @@ fun PlayerScreen(vm: AppViewModel) {
     // Back, in order: close a panel, then hide the controls, then (nothing showing) stop the film,
     // which the app-wide BackHandler does. Handled here on the key itself: with focus inside a
     // panel, Compose swallows Back before it reaches a BackHandler (seen on the emulator).
-    val backIsOurs = scrubUs != null || panel != null || (overlay && failure == null)
+    val backIsOurs = scrubUs != null || panel != null || upNext != null || (overlay && failure == null)
     fun onBack() {
-        if (scrubUs != null) scrubCancel() else if (panel != null) closePanel() else {
+        if (scrubUs != null) scrubCancel() else if (panel != null) closePanel() else if (upNext != null) vm.cancelUpNext() else {
             dismissed = true
             lastKeyMs = 0
         }
     }
+    // The Up next card (the credits have started): the controls and any panel give way to it, and
+    // its Play now button takes the focus, so OK starts the next episode and Back cancels.
+    val upNextPlay = remember { FocusRequester() }
+    val upNextShowing = upNext != null
+    LaunchedEffect(upNextShowing) {
+        if (upNextShowing) {
+            scrubCancel()
+            panel = null
+            dismissed = true
+            lastKeyMs = 0
+        }
+    }
+    if (upNextShowing) InitialFocus(upNextPlay, Unit)
     // While the controls are hidden nothing else on screen can take focus, and without a focused
     // node the remote's keys reach nobody: the screen itself holds focus then.
     val root = remember { FocusRequester() }
-    LaunchedEffect(overlay, panel) {
+    LaunchedEffect(overlay, panel, upNextShowing) {
         if (!overlay) openOnTimeline = false
-        if (!overlay && panel?.choice != true) {
+        if (!overlay && panel?.choice != true && !upNextShowing) {
             androidx.compose.runtime.withFrameNanos { }
             runCatching { root.requestFocus() }
         }
@@ -235,6 +254,13 @@ fun PlayerScreen(vm: AppViewModel) {
                 return@onPreviewKeyEvent true
             }
             if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+            if (upNextShowing && !overlay && panel == null) {
+                // The card's buttons have the D-pad; the media keys still work, and nothing brings the controls up.
+                when (ev.key) {
+                    Key.MediaPlayPause, Key.MediaPlay, Key.MediaPause -> { vm.pauseResume(); return@onPreviewKeyEvent true }
+                }
+                return@onPreviewKeyEvent false
+            }
             val hidden = !overlay
             dismissed = false
             lastKeyMs = System.currentTimeMillis()
@@ -307,12 +333,52 @@ fun PlayerScreen(vm: AppViewModel) {
                 onPanel = { if (panel == it) closePanel() else panel = it }, modifier = Modifier.align(Alignment.BottomStart),
             )
         }
+        upNext?.let { u ->
+            UpNextCard(server, u, upNextPlay, onPlay = { vm.playNextEpisode() }, onCancel = { vm.cancelUpNext() }, Modifier.align(Alignment.BottomEnd))
+        }
         when (panel) {
             PlayerPanel.INFO -> InfoPanel(vm, Modifier.align(Alignment.TopEnd))
             PlayerPanel.AUDIO -> AudioPanel(vm, onDone = { closePanel() }, Modifier.align(Alignment.TopEnd))
             PlayerPanel.SUBTITLES -> SubtitlePanel(vm, onDone = { closePanel() }, Modifier.align(Alignment.TopEnd))
             PlayerPanel.VERSIONS -> VersionPanel(vm, onDone = { closePanel() }, Modifier.align(Alignment.TopEnd))
             null -> Unit
+        }
+    }
+}
+
+/**
+ * Up next, bottom right over the credits: the next episode's still, code and title, the seconds
+ * left before it starts (the countdown waits while paused), Play now and Cancel.
+ */
+@Composable
+private fun UpNextCard(
+    server: PlexServer?,
+    state: AppViewModel.UpNextState,
+    playRequester: FocusRequester,
+    onPlay: () -> Unit,
+    onCancel: () -> Unit,
+    modifier: Modifier,
+) {
+    val item = state.item
+    val shape = RoundedCornerShape(12.dp)
+    Column(
+        modifier.padding(end = 48.dp, bottom = 48.dp).width(460.dp)
+            .background(Palette.Panel.copy(alpha = 0.94f), shape).padding(16.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.width(176.dp).aspectRatio(WIDE).clip(RoundedCornerShape(8.dp)).background(Color.Black)) {
+                PlexArtwork(server, item.thumb.ifEmpty { item.backdropPath }, WIDE, Modifier.fillMaxSize())
+            }
+            Column(Modifier.padding(start = 14.dp)) {
+                Text("Up next", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Palette.Accent)
+                item.episodeCode?.let { Text(it, fontSize = 13.sp, color = Palette.Muted, modifier = Modifier.padding(top = 2.dp)) }
+                Text(item.episodeName, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = Palette.Text, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text("Starts in ${state.seconds} s", fontSize = 13.sp, color = Palette.Muted, modifier = Modifier.padding(top = 4.dp))
+            }
+        }
+        Row(Modifier.padding(top = 14.dp).focusGroup(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            PillButton("Play now", onPlay, Modifier.focusRequester(playRequester), icon = CinemaIcons.Play, primary = true)
+            PillButton("Cancel", onCancel)
         }
     }
 }

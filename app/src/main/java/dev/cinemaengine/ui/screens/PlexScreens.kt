@@ -22,6 +22,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -176,8 +177,15 @@ fun PlexBrowseScreen(vm: AppViewModel, screen: Screen.PlexBrowse) {
     val server by vm.plex.server.collectAsState()
     val st = all[screen.path] ?: return
     val focus = remember(screen.path) { FocusRequester() }
-    val restoreIndex = remember(screen.path) { st.focusIndex.coerceIn(0, (st.items.size - 1).coerceAtLeast(0)) }
+    // Where the focus starts: the card last focused here, or (a season or episode grid, first
+    // loaded) the one to watch next. Decided again once the first page has arrived.
+    val loaded = st.items.isNotEmpty()
+    val restoreIndex = remember(screen.path, loaded) { st.focusIndex.coerceIn(0, (st.items.size - 1).coerceAtLeast(0)) }
     val grid = rememberLazyGridState(initialFirstVisibleItemIndex = restoreIndex)
+    // The starting card may be below the first rows: bring it on screen so it can take the focus.
+    LaunchedEffect(screen.path, loaded) {
+        if (loaded && restoreIndex > 0 && grid.layoutInfo.visibleItemsInfo.none { it.index == restoreIndex }) grid.scrollToItem(restoreIndex)
+    }
     InitialFocus(focus, screen.path, st.items.isNotEmpty(), st.error != null)
     val now = rememberNow(st.loading)
     val wide = st.items.isNotEmpty() && st.items.all { it.type == "episode" }

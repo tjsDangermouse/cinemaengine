@@ -55,10 +55,26 @@ class PlexServer(
         return if (p.start != start) p.copy(start = start) else p
     }
 
-    /** Full metadata of a film or episode, with versions, parts and streams. */
+    /** Full metadata of a film or episode, with versions, parts, streams and intro/credits markers. */
     fun metadata(ratingKey: String): PlexItem =
-        PlexParser.items(PlexParser.container(get("/library/metadata/$ratingKey"))).firstOrNull()
+        PlexParser.items(PlexParser.container(get("/library/metadata/$ratingKey", mapOf("includeMarkers" to 1)))).firstOrNull()
             ?: throw PlexHttpException(404, "Plex returned no metadata for item $ratingKey")
+
+    /**
+     * Every episode of a show, in order (season by season, specials first as Plex lists them), with
+     * their watched state. Read page by page, at most [limit] episodes.
+     */
+    fun episodes(showRatingKey: String, limit: Int = 3_000): List<PlexItem> {
+        val all = mutableListOf<PlexItem>()
+        var start = 0
+        while (all.size < limit) {
+            val p = page("/library/metadata/$showRatingKey/allLeaves", start, 200)
+            all += p.items
+            if (!p.hasMore || p.returned == 0) break
+            start = p.start + p.returned
+        }
+        return all.filter { it.type == "episode" }
+    }
 
     /**
      * "More like this": the films in the server's related hubs for [ratingKey] (similar films,

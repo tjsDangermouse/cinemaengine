@@ -214,6 +214,11 @@ data class PlexItem(
     val ratings: List<PlexRating> = emptyList(),
     /** The film's title as a transparent picture (Plex's `clearLogo`), or empty. */
     val logo: String = "",
+    /** An episode's season and show (a season's show is its [parentRatingKey]); empty when not given. */
+    val parentRatingKey: String = "",
+    val grandparentRatingKey: String = "",
+    /** Intro and credits markers (full metadata asked with `includeMarkers=1`); empty when the server has none. */
+    val markers: List<PlexMarker> = emptyList(),
 ) {
     /** Films and episodes open a detail page and play; everything else is browsed into. */
     val isPlayable: Boolean get() = type == "movie" || type == "episode" || type == "clip"
@@ -241,6 +246,17 @@ data class PlexItem(
         else -> title
     }
 
+    /**
+     * An episode's own name for display: its title, unless that is missing or only the file's name
+     * (Plex falls back to it for unmatched files), then "Episode N".
+     */
+    val episodeName: String get() {
+        val t = title.trim()
+        val files = media.flatMap { m -> m.parts.map { it.fileName } }
+        val looksLikeFile = FILE_NAME.containsMatchIn(t) || files.any { it.isNotEmpty() && (it == t || it.substringBeforeLast('.') == t) }
+        return if (t.isNotEmpty() && !looksLikeFile) t else index?.let { "Episode $it" } ?: t.replace(FILE_NAME, "")
+    }
+
     val episodeCode: String? get() = if (type == "episode" && parentIndex != null && index != null) "S${parentIndex}E$index" else null
 
     /** Poster-shaped artwork: an episode or season shows its show's poster in poster grids. */
@@ -251,7 +267,17 @@ data class PlexItem(
     }
 
     val backdropPath: String get() = art.ifEmpty { grandparentArt }
+
+    private companion object {
+        val FILE_NAME = Regex("""\.(mkv|mp4|m4v|avi|ts|m2ts|mov|webm|wmv|mpg|mpeg)$""", RegexOption.IGNORE_CASE)
+    }
 }
+
+/**
+ * A stretch of an episode or film the server detected: [type] is "intro" or "credits"; [final] marks
+ * the credits that run to the end (a show can have credits mid-episode too). Times from the file's start.
+ */
+data class PlexMarker(val type: String, val startMs: Long, val endMs: Long, val final: Boolean)
 
 /** One cast member: [thumb] is usually an absolute URL on Plex's image service, not on the server. */
 data class PlexPerson(val name: String, val role: String, val thumb: String)
@@ -378,6 +404,12 @@ object PlexParser {
         },
         ratings = ratings(o),
         logo = o.arr("Image").objects().firstOrNull { it.str("type") == "clearLogo" }?.str("url").orEmpty(),
+        parentRatingKey = o.str("parentRatingKey"),
+        grandparentRatingKey = o.str("grandparentRatingKey"),
+        markers = o.arr("Marker").objects().mapNotNull { m ->
+            val start = m.longOrNull("startTimeOffset") ?: return@mapNotNull null
+            PlexMarker(m.str("type"), start, m.longOrNull("endTimeOffset") ?: start, m.optBoolean("final", false))
+        },
     )
 
     /**

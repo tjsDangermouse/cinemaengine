@@ -8,7 +8,9 @@ makes suitable ones), plus a GDM responder so the app can discover it on the LAN
   /library/sections                Films, TV and a Music library (must be hidden by the app)
   /library/sections/1/all          the films plus FILLER items (paging: X-Plex-Container-Start/Size)
   /library/sections/1/collections  one collection -> /library/collections/500/children
-  /library/sections/2/all          one show -> season -> two episodes
+  /library/sections/2/all          one show -> two seasons -> two episodes each (season 1's episodes carry a
+                                   credits marker 20 s before the end; season 2's have none, for the fallback)
+  /library/metadata/300/allLeaves  every episode of the show, in order (the app finds the next episode here)
   /library/metadata/<id>           full metadata, streams from ffprobe; multi-audio.mkv gets two versions,
                                    and <name>.version-<label>.mkv beside <name>.mkv is another version of it
   /hubs/continueWatching/items, /library/recentlyAdded, /hubs/search
@@ -151,6 +153,7 @@ class Library:
         self.parts = {}   # part id -> (path, advertised size)
         self.sub_files = {}  # stream id -> path of a subtitle file beside the film
         self.films, self.episodes = [], []
+        self.children = {}  # show or season ratingKey -> its children's ratingKeys, in order
         next_part = 9000
         for i, f in enumerate(files):
             rk = str(1000 + i)
@@ -190,17 +193,34 @@ class Library:
                                            rating=8.1, ratingImage="rottentomatoes://image.rating.ripe",
                                            audienceRating=7.6, audienceRatingImage="rottentomatoes://image.rating.upright")
             self.films += ["1900", "1901"]
-            # A show with one season and two episodes.
-            self.items["300"] = self.meta("300", "show", "Mock Show", [], key="/library/metadata/300/children", childCount=1, leafCount=2)
-            self.items["301"] = self.meta("301", "season", "Season 1", [], key="/library/metadata/301/children",
-                                          parentTitle="Mock Show", index=1, leafCount=2, parentRatingKey="300")
-            for n, f2 in enumerate(files[:2], start=1):
-                next_part += 1
-                rk = str(3010 + n)
-                self.items[rk] = self.meta(rk, "episode", f"Episode {n}: {f2}", [self.media_entry(rk, next_part, f2)],
-                                           grandparentTitle="Mock Show", parentTitle="Season 1", index=n, parentIndex=1,
-                                           grandparentThumb="/library/metadata/300/thumb/1")
-                self.episodes.append(rk)
+            # A show with two seasons of two episodes (the same files again in season 2). Watched
+            # counts of the show and seasons follow the episodes' (see view()).
+            self.items["300"] = self.meta("300", "show", "Mock Show", [], key="/library/metadata/300/children", childCount=2, leafCount=4)
+            self.children["300"] = []
+            for sn in (1, 2):
+                srk = str(300 + sn)
+                self.items[srk] = self.meta(srk, "season", f"Season {sn}", [], key=f"/library/metadata/{srk}/children",
+                                            parentTitle="Mock Show", index=sn, leafCount=2, parentRatingKey="300")
+                self.children["300"].append(srk)
+                self.children[srk] = []
+                for n, f2 in enumerate(files[:2], start=1):
+                    next_part += 1
+                    rk = str(3000 + sn * 10 + n)
+                    media = [self.media_entry(rk, next_part, f2)]
+                    extra = {}
+                    dur = media[0].get("duration") or 0
+                    if sn == 1 and dur > 40_000:
+                        # As PMS gives them with includeMarkers=1 (credit detection on).
+                        extra["Marker"] = [{"id": int(rk), "type": "credits", "startTimeOffset": dur - 20_000, "endTimeOffset": dur, "final": True}]
+                    # Season 1 has episode names; season 2's titles are the bare file names, as Plex
+                    # gives for unmatched files (the app must show "Episode N" instead).
+                    title = ["The Signal", "Crossing Over"][n - 1] if sn == 1 else f2
+                    self.items[rk] = self.meta(rk, "episode", title, media,
+                                               grandparentTitle="Mock Show", parentTitle=f"Season {sn}", index=n, parentIndex=sn,
+                                               parentRatingKey=srk, grandparentRatingKey="300",
+                                               grandparentThumb="/library/metadata/300/thumb/1", **extra)
+                    self.children[srk].append(rk)
+                    self.episodes.append(rk)
         for i in range(0 if demo else FILLER):
             rk = str(5000 + i)
             self.items[rk] = self.meta(rk, "movie", f"Filler {i:03d}", [], year=1990)
@@ -317,9 +337,12 @@ class Library:
             else:
                 d.pop("Role")
         if not full:
-            for k in ("Writer", "Image"):
+            for k in ("Writer", "Image", "Marker"):
                 d.pop(k, None)
         with state_lock:
+            if d.get("type") in ("show", "season"):
+                leaves = [e for c in self.children.get(rk, []) for e in (self.children.get(c) or [c])]
+                d["viewedLeafCount"] = sum(1 for e in leaves if viewcount.get(e))
             if rk in progress:
                 d["viewOffset"] = progress[rk]
             if viewcount.get(rk):
@@ -488,12 +511,15 @@ def make_handler(lib, token):
                 return self.send_json(self.container([c], total=1))
             if path == "/library/collections/500/children":
                 return self.send_json(self.paged(lib.films[:2], q))
-            if path == "/library/metadata/300/children":
-                return self.send_json(self.paged(["301"], q))
-            if path == "/library/metadata/301/children":
+            m = re.match(r"^/library/metadata/(\d+)/children$", path)
+            if m and m.group(1) in lib.children:
+                return self.send_json(self.paged(lib.children[m.group(1)], q))
+            if path == "/library/metadata/300/allLeaves" and "300" in lib.items:
                 return self.send_json(self.paged(lib.episodes, q))
             m = re.match(r"^/library/metadata/(\d+)$", path)
             if m and m.group(1) in lib.items:
+                if lib.items[m.group(1)].get("Marker") and q.get("includeMarkers", ["0"])[0] != "1":
+                    log("WARN", f"METADATA {m.group(1)} asked without includeMarkers=1: the app gets no credits marker")
                 return self.send_json(self.container([lib.view(m.group(1), True, base=f"http://{self.headers.get('Host', 'localhost')}")]))
             m = re.match(r"^/library/metadata/(\d+)/related$", path)
             if m and m.group(1) in lib.items:

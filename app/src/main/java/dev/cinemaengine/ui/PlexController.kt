@@ -10,6 +10,7 @@ import dev.cinemaengine.provider.Resolution
 import dev.cinemaengine.provider.plex.PlexAccount
 import dev.cinemaengine.provider.plex.PlexConnection
 import dev.cinemaengine.provider.plex.PlexConnections
+import dev.cinemaengine.provider.plex.PlexEpisodes
 import dev.cinemaengine.provider.plex.PlexGdm
 import dev.cinemaengine.provider.plex.PlexHttp
 import dev.cinemaengine.provider.plex.PlexHttpException
@@ -519,11 +520,22 @@ class PlexController(private val app: Application, private val scope: CoroutineS
                     { p -> cur.copy(items = cur.items + p.items, total = p.total, nextStart = p.start + p.returned, hasMore = p.hasMore && p.returned > 0, loading = false) },
                     { e -> cur.copy(loading = false, error = message(e)) },
                 )
-                next.focusIndex = cur.focusIndex
+                // A season or episode grid starts on the one to watch next; the first page decides.
+                next.focusIndex = if (cur.items.isEmpty() && next.items.isNotEmpty()) PlexEpisodes.focusIndex(next.items) else cur.focusIndex
                 map + (path to next)
             }
             result.onFailure { DiagnosticsLog.e("plex", "Browse failed: ${message(it)}", mapOf("path" to path)) }
         }
+    }
+
+    /**
+     * Loads a grid again from the start if it is open or cached (a season's episodes after one was
+     * watched), so its watched marks and its starting card are current.
+     */
+    private fun refreshBrowse(path: String) {
+        val st = _browse.value[path] ?: return
+        _browse.update { it + (path to BrowseState(path, st.title)) }
+        loadMore(path)
     }
 
     /** A film or episode opens its detail page; shows, seasons and collections open their children. */
@@ -564,9 +576,11 @@ class PlexController(private val app: Application, private val scope: CoroutineS
 
     private fun updateDetail(rk: String, f: (DetailState) -> DetailState) = _details.update { m -> m[rk]?.let { m + (rk to f(it)) } ?: m }
 
-    fun openDetail(ratingKey: String, preview: PlexItem? = null) {
+    /** [replace]: the page takes the current screen's place (the next episode's page replaces this one's). */
+    fun openDetail(ratingKey: String, preview: PlexItem? = null, replace: Boolean = false) {
         if (_details.value[ratingKey] == null) _details.update { it + (ratingKey to DetailState(ratingKey, item = preview)) }
-        host.navigate(Screen.PlexDetail(ratingKey))
+        val screen = Screen.PlexDetail(ratingKey)
+        if (replace) host.replace(screen) else host.navigate(screen)
         reloadDetail(ratingKey)
         loadRelated(ratingKey)
     }
@@ -777,7 +791,11 @@ class PlexController(private val app: Application, private val scope: CoroutineS
     // ------------------------------------------------------------------ playback progress (timeline)
 
     /** The Plex item being played, for progress reports. Written by [AppViewModel]'s poll loop only. */
-    class NowPlaying(val server: PlexServer, val ratingKey: String, val durationMs: Long?, val title: String) {
+    class NowPlaying(
+        val server: PlexServer, val ratingKey: String, val durationMs: Long?, val title: String,
+        /** An episode's season and show, whose grids are refreshed afterwards; empty for a film. */
+        val parentRatingKey: String = "", val grandparentRatingKey: String = "",
+    ) {
         var lastState: String? = null
         var lastReportMs: Long = 0
         var positionMs: Long = 0
@@ -804,13 +822,65 @@ class PlexController(private val app: Application, private val scope: CoroutineS
             }
         }
 
-    /** After playback: refresh the resume point and the home rows once [finalReport] has reached the server. */
-    fun onPlaybackEnded(np: NowPlaying, finalReport: Job?) {
+    /**
+     * After playback: refresh the resume point, the home rows and the episode's season and show
+     * grids once [finalReport] has reached the server. [markWatched]: the episode was left for the
+     * next one during its credits (or ran to the end), so it is marked watched, as Plex's own apps do.
+     */
+    fun onPlaybackEnded(np: NowPlaying, finalReport: Job?, markWatched: Boolean = false) {
         scope.launch {
             finalReport?.join()
+            if (markWatched) {
+                val r = withContext(Dispatchers.IO) { runCatching { np.server.setWatched(np.ratingKey, true) } }
+                r.onSuccess { DiagnosticsLog.i("plex", "Marked as watched", mapOf("item" to np.title)) }
+                r.onFailure { DiagnosticsLog.w("plex", "Could not mark as watched: ${message(it)}", mapOf("item" to np.title)) }
+            }
             if (_server.value?.machineId == np.server.machineId) {
                 if (_details.value.containsKey(np.ratingKey)) reloadDetail(np.ratingKey)
                 loadHome()
+                if (np.parentRatingKey.isNotEmpty()) refreshBrowse("/library/metadata/${np.parentRatingKey}/children")
+                if (np.grandparentRatingKey.isNotEmpty()) refreshBrowse("/library/metadata/${np.grandparentRatingKey}/children")
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ next episode
+
+    /** The episode after [forKey] (the one playing), with its full metadata loaded for an instant start. */
+    data class NextEpisode(val forKey: String, val item: PlexItem)
+
+    private val _nextEpisode = MutableStateFlow<NextEpisode?>(null)
+    val nextEpisode: StateFlow<NextEpisode?> = _nextEpisode
+    private var nextJob: Job? = null
+
+    /**
+     * When an episode starts playing: finds the episode after it (the show's episode list) and
+     * loads that one's full metadata, so the Player can offer it and start it at once. A film, the
+     * last episode or a failure leaves [nextEpisode] empty (a failure is logged, not shown).
+     */
+    fun loadNextEpisode(item: PlexItem) {
+        nextJob?.cancel()
+        _nextEpisode.value = null
+        if (item.type != "episode") return
+        val server = _server.value ?: return
+        val show = item.grandparentRatingKey.ifEmpty {
+            DiagnosticsLog.w("plex", "No next episode: Plex gave no show for this episode", mapOf("item" to item.fullTitle))
+            return
+        }
+        nextJob = scope.launch(Dispatchers.IO) {
+            try {
+                val next = PlexEpisodes.next(server.episodes(show), item)
+                if (next == null) {
+                    DiagnosticsLog.i("plex", "No next episode (end of the show)", mapOf("item" to item.fullTitle))
+                    return@launch
+                }
+                val full = runCatching { server.metadata(next.ratingKey) }.getOrNull()
+                if (full != null) _details.update { m -> m + (next.ratingKey to withFull(m[next.ratingKey] ?: DetailState(next.ratingKey), full)) }
+                _nextEpisode.value = NextEpisode(item.ratingKey, full ?: next)
+                DiagnosticsLog.i("plex", "Next episode found", mapOf("item" to item.fullTitle, "next" to next.fullTitle, "metadata" to (full != null)))
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                DiagnosticsLog.w("plex", "Next episode not loaded: ${message(e)}", mapOf("item" to item.fullTitle))
             }
         }
     }

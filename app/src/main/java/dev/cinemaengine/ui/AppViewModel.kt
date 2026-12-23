@@ -52,6 +52,8 @@ import dev.cinemaengine.provider.dlna.DlnaDevice
 import dev.cinemaengine.provider.dlna.DlnaDiscovery
 import dev.cinemaengine.provider.dlna.DlnaProvider
 import dev.cinemaengine.BuildConfig
+import dev.cinemaengine.provider.plex.PlexEpisodes
+import dev.cinemaengine.provider.plex.PlexItem
 import dev.cinemaengine.provider.plex.PlexServer
 import dev.cinemaengine.provider.plex.PlexStream
 import dev.cinemaengine.provider.plex.PlexStreamMap
@@ -110,6 +112,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         const val DISPLAY_AUDIO_RELOCK_MS = 1_500L
         const val AUDIO_PASSTHROUGH_TIMEOUT_MS = 10_000L
         const val PLEX_PROGRESS_INTERVAL_MS = 10_000L
+        /** The Up next card counts down this long (while playing) before the next episode starts. */
+        const val UP_NEXT_COUNTDOWN_MS = 15_000L
+        /** After the end of the stream, the position standing still this long means the last sound has played. */
+        const val END_STILL_MS = 1_500L
     }
 
     val store = ValidationStore(app)
@@ -283,6 +289,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 runCatching { DiagnosticsLog.ingestNative(NativeBridge.drainLogs()) }
                 plexNowPlaying?.let { reportPlexProgress(it) }
+                plexNowPlaying?.let { updateUpNext(it) }
                 if (++tick % 4 == 0) pollNetwork()
                 delay(250)
             }
@@ -578,8 +585,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     "startMs" to req.startMs, "version" to req.media.label,
                 ),
             )
-            plexNowPlaying = PlexController.NowPlaying(req.server, req.item.ratingKey, req.part.durationMs ?: req.item.durationMs, name)
+            val np = PlexController.NowPlaying(
+                req.server, req.item.ratingKey, req.part.durationMs ?: req.item.durationMs, name,
+                parentRatingKey = req.item.parentRatingKey, grandparentRatingKey = req.item.grandparentRatingKey,
+            )
+            plexNowPlaying = np
             _plexPlayingKey.value = req.item.ratingKey
+            prepareUpNext(req.item, np, s)
             setPlexSubtitles(s, req)
             playFilm(stream, startUs = req.startMs * 1000)
         }) { HttpMediaSource(req.resolved.url, req.resolved.requestHeaders) }
@@ -643,7 +655,146 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val job = if (np.lastState != "stopped" && np.lastState != null) plex.reportTimeline(np, "stopped", np.positionMs) else null
         np.lastState = "stopped"
         DiagnosticsLog.i("plex", "Plex playback ended", mapOf("item" to np.title, "positionMs" to np.positionMs, "reports" to np.reports, "failedReports" to np.failures))
-        plex.onPlaybackEnded(np, job)
+        val markWatched = markWatchedOnLeave
+        markWatchedOnLeave = false
+        _upNext.value = null
+        upNextAt = null
+        plex.onPlaybackEnded(np, job, markWatched)
+    }
+
+    // ------------------------------------------------------------------ next episode (Up next)
+
+    /** The Up next card on the Player: the next episode and the whole seconds left before it starts. */
+    data class UpNextState(val item: PlexItem, val seconds: Int)
+
+    private val _upNext = MutableStateFlow<UpNextState?>(null)
+    val upNext: StateFlow<UpNextState?> = _upNext
+    // Written and read on the main thread only (the poll loop and the Player's buttons).
+    /** When this episode's credits start (see [PlexEpisodes.creditsStart]); null for a film or when unknown. */
+    private var upNextAt: PlexEpisodes.CreditsStart? = null
+    private var upNextCancelled = false
+    private var upNextRemainingMs = UP_NEXT_COUNTDOWN_MS
+    private var upNextTickMs = 0L
+    private var endHandled = false
+    private var endStillSinceMs = 0L
+    private var endLastPosUs = -1L
+    /** Set just before leaving the Player for the next episode or at the end: the episode is marked watched. */
+    private var markWatchedOnLeave = false
+
+    /** A Plex film or episode has opened: looks up the next episode and when the credits start. */
+    private fun prepareUpNext(item: PlexItem, np: PlexController.NowPlaying, s: EngineSession) {
+        _upNext.value = null
+        upNextCancelled = false
+        upNextRemainingMs = UP_NEXT_COUNTDOWN_MS
+        endHandled = false
+        endLastPosUs = -1
+        endStillSinceMs = System.currentTimeMillis()
+        markWatchedOnLeave = false
+        upNextAt = null
+        if (item.type != "episode") {
+            plex.loadNextEpisode(item) // clears it
+            return
+        }
+        val chapters = s.info.chapters.map { ((it.startUs - s.info.startTimeUs) / 1000).coerceAtLeast(0) to it.title }
+        upNextAt = PlexEpisodes.creditsStart(item, np.durationMs, chapters)
+        DiagnosticsLog.i(
+            "plex", "Up next timing",
+            mapOf("item" to np.title, "creditsAtMs" to upNextAt?.ms, "from" to (upNextAt?.source ?: "nothing known: offered only at the end"), "markers" to item.markers.size),
+        )
+        plex.loadNextEpisode(item)
+    }
+
+    /**
+     * Every 250 ms on the Player: shows the Up next card once the credits start (and the next
+     * episode is known), counts it down while playing, starts the next episode at zero, and acts
+     * when the episode has played to the very end.
+     */
+    private fun updateUpNext(np: PlexController.NowPlaying) {
+        if (_screen.value != Screen.Player) return
+        val st = _status.value
+        val now = System.currentTimeMillis()
+        val next = plex.nextEpisode.value?.takeIf { it.forKey == np.ratingKey }?.item
+        if (st.state == AudioEngine.State.ENDED) {
+            // The whole file has been read; the buffered sound plays out, then the position stops.
+            if (st.positionUs != endLastPosUs) {
+                endLastPosUs = st.positionUs
+                endStillSinceMs = now
+            }
+            val atEnd = np.durationMs?.let { np.positionMs >= it - 500 } == true
+            if (!endHandled && (atEnd || now - endStillSinceMs >= END_STILL_MS)) {
+                endHandled = true
+                onPlexPlayedToEnd(np, next)
+            }
+            return
+        }
+        endLastPosUs = -1
+        endStillSinceMs = now
+        val at = upNextAt ?: return
+        if (next == null || upNextCancelled) return
+        if (np.positionMs < at.ms) {
+            // Before the credits, or moved back before them: no card, and a fresh countdown next time.
+            _upNext.value = null
+            upNextRemainingMs = UP_NEXT_COUNTDOWN_MS
+            return
+        }
+        if (_upNext.value == null) {
+            upNextTickMs = now
+            DiagnosticsLog.i("plex", "Up next offered", mapOf("item" to np.title, "next" to next.fullTitle, "positionMs" to np.positionMs, "from" to at.source))
+        }
+        // Paused or buffering, the countdown waits.
+        if (st.state == AudioEngine.State.PLAYING) upNextRemainingMs -= now - upNextTickMs
+        upNextTickMs = now
+        if (upNextRemainingMs <= 0) {
+            playNextEpisode("countdown ended")
+            return
+        }
+        val seconds = ((upNextRemainingMs + 999) / 1000).toInt()
+        val cur = _upNext.value
+        if (cur == null || cur.seconds != seconds || cur.item.ratingKey != next.ratingKey) _upNext.value = UpNextState(next, seconds)
+    }
+
+    /**
+     * The film or episode played to the very end. With the Up next countdown running, the next
+     * episode starts; otherwise the Player closes onto the next episode's page (its Watch button
+     * focused), or for a film or the last episode, onto the screen it was started from.
+     */
+    private fun onPlexPlayedToEnd(np: PlexController.NowPlaying, next: PlexItem?) {
+        DiagnosticsLog.i("plex", "Played to the end", mapOf("item" to np.title, "next" to next?.fullTitle, "countdown" to (_upNext.value != null)))
+        when {
+            next != null && _upNext.value != null -> playNextEpisode("end of the episode during the countdown")
+            next != null -> leaveForNext(np, next)
+            else -> {
+                markWatchedOnLeave = true
+                back()
+            }
+        }
+    }
+
+    /** Up next's Play now, or the countdown reaching zero: the next episode starts. */
+    fun playNextEpisode(why: String = "Play now") {
+        val np = plexNowPlaying ?: return
+        val next = plex.nextEpisode.value?.takeIf { it.forKey == np.ratingKey }?.item ?: return
+        DiagnosticsLog.i("plex", "Playing the next episode", mapOf("from" to np.title, "next" to next.fullTitle, "why" to why))
+        leaveForNext(np, next)
+        plex.playFromHome(next)
+    }
+
+    /** Up next's Cancel (or Back): the episode plays on to the end; the card doesn't come back for it. */
+    fun cancelUpNext() {
+        if (_upNext.value == null) return
+        upNextCancelled = true
+        _upNext.value = null
+        DiagnosticsLog.i("plex", "Up next cancelled", mapOf("item" to plexNowPlaying?.title))
+    }
+
+    /**
+     * Closes the Player (the episode is marked watched) and puts the next episode's page in place
+     * of this episode's, so Back from it goes where this one's page went.
+     */
+    private fun leaveForNext(np: PlexController.NowPlaying, next: PlexItem) {
+        markWatchedOnLeave = true
+        if (_screen.value == Screen.Player) back()
+        plex.openDetail(next.ratingKey, next, replace = _screen.value == Screen.PlexDetail(np.ratingKey))
     }
 
     /** Remembers where the Player is, so a restart (the surface coming back) continues from there. */

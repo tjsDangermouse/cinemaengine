@@ -60,7 +60,7 @@ fun rememberNow(active: Boolean): Long {
 private enum class SettingsGroup { PLAYBACK, DISPLAY, PLEX, DLNA, DIAGNOSTICS, ABOUT }
 
 /** The playback settings, for the explanation shown beside the list. */
-private enum class PlaybackSetting { FRAME_RATE, RESOLUTION, AUDIO_DELAY, CLOSE_APPS, RENDERER, FREEZE_TEST }
+private enum class PlaybackSetting { FRAME_RATE, RESOLUTION, AUDIO_DELAY, CLOSE_APPS, RENDERER }
 
 /**
  * Settings: playback options (on/off and values), Plex account and servers, DLNA servers, and
@@ -83,7 +83,6 @@ fun SettingsScreen(vm: AppViewModel) {
     val closeApps by vm.closeOtherApps.collectAsState()
     val renderer by vm.videoRenderer.collectAsState()
     val clock24h by vm.clock24h.collectAsState()
-    val freezeTest by vm.repeatKeepScreenOn.collectAsState()
     val first = remember { FocusRequester() }
     InitialFocus(first, Unit)
     var group by remember { mutableStateOf(SettingsGroup.PLAYBACK) }
@@ -130,10 +129,6 @@ fun SettingsScreen(vm: AppViewModel) {
                         )
                     },
                     row.explains(PlaybackSetting.RENDERER), value = renderer.label,
-                )
-                SettingToggle(
-                    "Freeze test", "Puts the 23 Dec freeze fault back until the app restarts",
-                    freezeTest, vm::setRepeatKeepScreenOn, row.explains(PlaybackSetting.FREEZE_TEST),
                 )
             }
 
@@ -272,12 +267,6 @@ private fun PlaybackHelp(s: PlaybackSetting) {
             Note("ExoPlayer (default): the picture is decoded and timed by ExoPlayer's video renderer, as in Plex and most Android TV apps. Sound, Dolby Vision handling and subtitles stay CinemaEngine's.", Palette.Text)
             Note("CinemaEngine: the app's own video renderer, kept for comparison while ExoPlayer is being proven. It needs an invisible redraw to avoid a freeze on this Fire TV.")
             Note("Applies from the next film.")
-        }
-        PlaybackSetting.FREEZE_TEST -> {
-            SectionTitle("Freeze test")
-            Note("A test, not a setting. On: the app sets keep-screen-on again with every status update (about 4 times a second), as it did before the fix of 23 Dec. That was found to freeze the picture when the controls next appear after 15-20 minutes untouched.", Palette.Text)
-            Note("Use it to compare two runs on the same boot of the Fire TV: one with it off, one with it on, each 25 minutes untouched, then Up.")
-            Note("It turns itself off when the app restarts. The log records it and the Fire TV's uptime with each film start.")
         }
     }
 }

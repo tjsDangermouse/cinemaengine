@@ -1162,19 +1162,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         prefs.edit().putBoolean("closeOtherApps", on).apply()
     }
 
-    /**
-     * Freeze test (Settings > Playback): puts back the fault fixed on 23 Dec, where the keep-screen-on
-     * flag was set again with every 250 ms status update (about 4 window relayouts a second). It is for
-     * comparing a run with and without it on the same boot of the Fire TV. Not kept: off again when
-     * the app restarts, so it can't be left on by accident.
-     */
-    private val _repeatKeepScreenOn = MutableStateFlow(false)
-    val repeatKeepScreenOn: StateFlow<Boolean> = _repeatKeepScreenOn
-    fun setRepeatKeepScreenOn(on: Boolean) {
-        _repeatKeepScreenOn.value = on
-        DiagnosticsLog.w("app", if (on) "Freeze test on: keep-screen-on is set again with every status update" else "Freeze test off", mapOf("deviceUptimeMin" to deviceUptimeMin()))
-    }
-
     /** Minutes since the Fire TV last booted (sleep included), logged so a run can be tied to a boot. */
     private fun deviceUptimeMin(): Long = android.os.SystemClock.elapsedRealtime() / 60_000
 
@@ -1520,7 +1507,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 "display" to (_displayStatus.value ?: "-"),
                 "renderer" to (if (p is ExoFilmPlayer) "ExoPlayer" else "CinemaEngine"),
                 "startUs" to startPts, "paused" to startPaused, "audioDelayMs" to _audioDelayMs.value, "chapters" to s.info.chapters.size,
-                "deviceUptimeMin" to deviceUptimeMin(), "freezeTest" to _repeatKeepScreenOn.value,
+                "deviceUptimeMin" to deviceUptimeMin(),
             ),
         )
     }

@@ -64,8 +64,12 @@ android {
             versionNameSuffix = "-debug"
             isJniDebuggable = true
         }
+        // The build for daily use on the Fire TV: shrunk and optimised by R8, and Compose's baseline
+        // profiles installed (profileinstaller), so the UI's code is compiled ahead. The debug build
+        // runs Compose several times slower: flying down the library stalled for 200-340 ms a frame
+        // in it, against one frame over 50 ms optimised (23 Dec). The debug build is for the emulator.
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             val release = signingConfigs.getByName("release")
             signingConfig = if (release.storeFile != null) release else signingConfigs.getByName("debug")

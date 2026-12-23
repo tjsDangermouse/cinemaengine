@@ -14,6 +14,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -52,6 +54,18 @@ class MainActivity : ComponentActivity() {
             CinemaTheme { AppRoot(vm) }
         }
         if (savedInstanceState == null) handleLaunchIntent(intent)
+    }
+
+    // The standard place to learn the app went to the background or came back (Home, another app,
+    // the screensaver); before, this was inferred from the Player's surface going.
+    override fun onStart() {
+        super.onStart()
+        vm.onAppStarted()
+    }
+
+    override fun onStop() {
+        vm.onAppStopped()
+        super.onStop()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -101,8 +115,12 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun AppRoot(vm: AppViewModel) {
         val screen by vm.screen.collectAsState()
-        val status by vm.status.collectAsState()
-        val keepOn = status.state == AudioEngine.State.PLAYING || status.state == AudioEngine.State.PAUSED || status.state == AudioEngine.State.BUFFERING
+        // The status changes every 250 ms; only whether a film is running matters here, so the
+        // whole app doesn't recompose with each update (the pattern behind the 22 Dec freeze).
+        val status = vm.status.collectAsState()
+        val keepOn by remember {
+            derivedStateOf { status.value.state.let { it == AudioEngine.State.PLAYING || it == AudioEngine.State.PAUSED || it == AudioEngine.State.BUFFERING } }
+        }
         androidx.compose.runtime.LaunchedEffect(keepOn) { setKeepScreenOn(keepOn) }
         val modeId by vm.preferredDisplayModeId.collectAsState()
         androidx.compose.runtime.LaunchedEffect(modeId) {

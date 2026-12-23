@@ -29,6 +29,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -92,8 +94,15 @@ private enum class PlayerPanel {
  */
 @Composable
 fun PlayerScreen(vm: AppViewModel) {
-    val status by vm.status.collectAsState()
-    val video by vm.videoStats.collectAsState()
+    // The status and video stats change every 250 ms. This screen reads only what changes rarely
+    // (state, failure, first picture) through derivedStateOf, so it recomposes when those change;
+    // the position is read only by the parts that show it (Timeline, TimeLabels, ChapterLabel).
+    val statusState = vm.status.collectAsState()
+    val videoState = vm.videoStats.collectAsState()
+    val playState by remember { derivedStateOf { statusState.value.state } }
+    val statusFailure by remember { derivedStateOf { statusState.value.failure?.toString() } }
+    val videoFailure by remember { derivedStateOf { videoState.value?.failure?.toString() } }
+    val framesShown by remember { derivedStateOf { (videoState.value?.framesRendered ?: 0) > 0 } }
     val pv by vm.playerVideo.collectAsState()
     val error by vm.playerError.collectAsState()
     val session by vm.session.collectAsState()
@@ -105,16 +114,16 @@ fun PlayerScreen(vm: AppViewModel) {
     var panel by remember { mutableStateOf<PlayerPanel?>(null) }
 
     var lastKeyMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(500)
-            now = System.currentTimeMillis()
-        }
+    // The controls hide OVERLAY_MS after the last key: a timer per key press, not a running clock.
+    var keyTimeouts by remember { mutableIntStateOf(0) }
+    LaunchedEffect(lastKeyMs) {
+        val left = OVERLAY_MS - (System.currentTimeMillis() - lastKeyMs)
+        if (left > 0) delay(left)
+        keyTimeouts++
     }
     val recovering by vm.playerRecovering.collectAsState()
-    val failure = error ?: playerFailure?.takeUnless { recovering }?.toString() ?: status.failure?.takeUnless { recovering }?.toString() ?: video?.failure?.toString()
-    val paused = status.state == AudioEngine.State.PAUSED
+    val failure = error ?: playerFailure?.takeUnless { recovering }?.toString() ?: statusFailure?.takeUnless { recovering } ?: videoFailure
+    val paused = playState == AudioEngine.State.PAUSED
     // Back hides the controls, even while paused; any other key brings them back.
     var dismissed by remember { mutableStateOf(false) }
     // The start is covered (black, the gold ring, no text) until the first picture is up and the
@@ -123,9 +132,9 @@ fun PlayerScreen(vm: AppViewModel) {
     // the held frame. Only failures are shown as text.
     var started by remember { mutableStateOf(false) }
     val hasVideo = session?.info?.video?.isNotEmpty() == true
-    val firstPicture = !hasVideo || (video?.framesRendered ?: 0) > 0
+    val firstPicture = !hasVideo || framesShown
     val ready = failure != null ||
-        (firstPicture && phase == null && (status.state == AudioEngine.State.PLAYING || paused))
+        (firstPicture && phase == null && (playState == AudioEngine.State.PLAYING || paused))
     LaunchedEffect(ready) {
         if (ready && !started) {
             started = true
@@ -133,7 +142,9 @@ fun PlayerScreen(vm: AppViewModel) {
             if (failure == null) lastKeyMs = 0
         }
     }
-    val overlay = started && (failure != null || (!dismissed && (now - lastKeyMs < OVERLAY_MS || paused)))
+    keyTimeouts  // read, so the screen recomposes when the timer ends
+    val keyRecent = System.currentTimeMillis() - lastKeyMs < OVERLAY_MS
+    val overlay = started && (failure != null || (!dismissed && (keyRecent || paused)))
     val playPause = remember { FocusRequester() }
     val audioButton = remember { FocusRequester() }
     val subtitleButton = remember { FocusRequester() }
@@ -147,7 +158,8 @@ fun PlayerScreen(vm: AppViewModel) {
     // ---- timeline scrubbing (see Scrub): positions are relative to the film's start
     val startUs = session?.info?.startTimeUs ?: 0
     val durUs = session?.info?.durationUs ?: -1
-    val posUs = ((status.positionUs.takeIf { it >= 0 } ?: status.lastWrittenPtsUs) - startUs).coerceAtLeast(0)
+    // Read where it is shown or used (a key press), so reading it doesn't recompose this screen.
+    val posUs: () -> Long = { statusState.value.let { st -> ((st.positionUs.takeIf { it >= 0 } ?: st.lastWrittenPtsUs) - startUs).coerceAtLeast(0) } }
     var scrubUs by remember { mutableStateOf<Long?>(null) }
     var scrubRun by remember { mutableStateOf(0) }
     var scrubLastMs by remember { mutableLongStateOf(0L) }
@@ -158,7 +170,7 @@ fun PlayerScreen(vm: AppViewModel) {
     fun scrubMove(forward: Boolean, held: Boolean) {
         val t = System.currentTimeMillis()
         scrubRun = if (scrubUs != null && (held || t - scrubLastMs < Scrub.RUN_GAP_MS)) scrubRun + 1 else 0
-        scrubUs = Scrub.move(scrubUs ?: posUs, forward, scrubRun, durUs)
+        scrubUs = Scrub.move(scrubUs ?: posUs(), forward, scrubRun, durUs)
         scrubLastMs = t
         scrubSerial++
     }
@@ -179,8 +191,10 @@ fun PlayerScreen(vm: AppViewModel) {
         delay(Scrub.COMMIT_AFTER_MS)
         scrubCommit()
     }
-    val jumpHeld = jumpedUs?.takeIf { now - jumpedAtMs < 4_000 && kotlin.math.abs(posUs - it) > 1_500_000 }
-    val shownUs = scrubUs ?: jumpHeld ?: posUs
+    val shownUs: () -> Long = {
+        val pos = posUs()
+        scrubUs ?: jumpedUs?.takeIf { System.currentTimeMillis() - jumpedAtMs < 4_000 && kotlin.math.abs(pos - it) > 1_500_000 } ?: pos
+    }
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     fun closePanel() {
         val from = panel
@@ -241,7 +255,6 @@ fun PlayerScreen(vm: AppViewModel) {
                 detectTapGestures {
                     dismissed = false
                     lastKeyMs = System.currentTimeMillis()
-                    now = lastKeyMs
                 }
             }
             .focusRequester(root)
@@ -264,7 +277,6 @@ fun PlayerScreen(vm: AppViewModel) {
             val hidden = !overlay
             dismissed = false
             lastKeyMs = System.currentTimeMillis()
-            now = lastKeyMs
             // The remote's media keys work whether or not the overlay is showing.
             when (ev.key) {
                 Key.MediaPlayPause, Key.MediaPlay, Key.MediaPause -> { vm.pauseResume(); return@onPreviewKeyEvent true }
@@ -309,8 +321,8 @@ fun PlayerScreen(vm: AppViewModel) {
         // While the player waits (seeking, buffering, restarting the sound), the gold ring turns
         // over the held frame once the wait has lasted RING_DELAY_MS. No text: only failures are
         // shown as text.
-        val waiting = failure == null && (phase != null || status.state == AudioEngine.State.BUFFERING ||
-            status.state == AudioEngine.State.STARTING || status.state == AudioEngine.State.IDLE)
+        val waiting = failure == null && (phase != null || playState == AudioEngine.State.BUFFERING ||
+            playState == AudioEngine.State.STARTING || playState == AudioEngine.State.IDLE)
         var showRing by remember { mutableStateOf(false) }
         LaunchedEffect(waiting) {
             showRing = false
@@ -398,14 +410,10 @@ private fun TransportOverlay(
     onPanel: (PlayerPanel) -> Unit,
     modifier: Modifier,
 ) {
-    val status by vm.status.collectAsState()
     val session by vm.session.collectAsState()
     val startUs = session?.info?.startTimeUs ?: 0
     val durUs = timeline.durationUs
-    val posPts = status.positionUs.takeIf { it >= 0 } ?: status.lastWrittenPtsUs
-    val posUs = timeline.shownUs
     val chapters = session?.info?.chapters.orEmpty()
-    val chapter = if (posPts >= 0) vm.chapterLabel(posPts) else null
 
     Column(
         modifier.fillMaxWidth()
@@ -432,21 +440,14 @@ private fun TransportOverlay(
                     TechTags(techTags(film, null, playing, size), Modifier.padding(top = 6.dp))
                 }
             }
-            chapter?.let { Text(it, fontSize = 14.sp, color = Palette.Muted, maxLines = 1, modifier = Modifier.padding(start = 16.dp)) }
+            if (chapters.isNotEmpty()) ChapterLabel(vm, Modifier.padding(start = 16.dp))
         }
         Spacer(Modifier.height(10.dp))
         Timeline(
             timeline,
             marks = if (durUs > 0) chapters.map { ((it.startUs - startUs).toFloat() / durUs) }.filter { it > 0.002f && it < 0.998f } else emptyList(),
         )
-        Row(Modifier.fillMaxWidth().padding(top = 6.dp)) {
-            Text(formatClock(posUs), fontSize = 13.sp, color = Palette.Text.copy(alpha = 0.8f))
-            Spacer(Modifier.weight(1f))
-            Text(
-                if (durUs > 0) "−" + formatClock((durUs - posUs).coerceAtLeast(0)) else "",
-                fontSize = 13.sp, color = Palette.Text.copy(alpha = 0.8f),
-            )
-        }
+        TimeLabels(timeline)
         failure?.let {
             // Retry sits with the message, so the row of controls below keeps its width.
             Row(Modifier.padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -476,11 +477,42 @@ private fun TransportOverlay(
     }
 }
 
-/** What the timeline shows and does; positions are relative to the film's start. */
+/** The time played and left, under the timeline. Reads the position, so it recomposes with it. */
+@Composable
+private fun TimeLabels(t: TimelineState) {
+    val shown = t.shownUs()
+    Row(Modifier.fillMaxWidth().padding(top = 6.dp)) {
+        Text(formatClock(shown), fontSize = 13.sp, color = Palette.Text.copy(alpha = 0.8f))
+        Spacer(Modifier.weight(1f))
+        Text(
+            if (t.durationUs > 0) "−" + formatClock((t.durationUs - shown).coerceAtLeast(0)) else "",
+            fontSize = 13.sp, color = Palette.Text.copy(alpha = 0.8f),
+        )
+    }
+}
+
+/** The chapter playing, beside the title. Changes only when the chapter does. */
+@Composable
+private fun ChapterLabel(vm: AppViewModel, modifier: Modifier) {
+    val statusState = vm.status.collectAsState()
+    val chapter by remember {
+        derivedStateOf {
+            val st = statusState.value
+            val pts = st.positionUs.takeIf { it >= 0 } ?: st.lastWrittenPtsUs
+            if (pts >= 0) vm.chapterLabel(pts) else null
+        }
+    }
+    chapter?.let { Text(it, fontSize = 14.sp, color = Palette.Muted, maxLines = 1, modifier = modifier) }
+}
+
+/**
+ * What the timeline shows and does; positions are relative to the film's start. The positions
+ * are read when called, by the composables that show them.
+ */
 private class TimelineState(
     val requester: FocusRequester,
-    val shownUs: Long,
-    val positionUs: Long,
+    val shownUs: () -> Long,
+    val positionUs: () -> Long,
     val durationUs: Long,
     val targetUs: Long?,
     val move: (forward: Boolean, held: Boolean) -> Unit,
@@ -494,8 +526,10 @@ private class TimelineState(
 @Composable
 private fun Timeline(t: TimelineState, marks: List<Float>) {
     var focused by remember { mutableStateOf(false) }
-    val fraction = if (t.durationUs > 0) (t.shownUs.toFloat() / t.durationUs).coerceIn(0f, 1f) else 0f
-    val played = if (t.durationUs > 0) (t.positionUs.toFloat() / t.durationUs).coerceIn(0f, 1f) else 0f
+    val shownUs = t.shownUs()
+    val positionUs = t.positionUs()
+    val fraction = if (t.durationUs > 0) (shownUs.toFloat() / t.durationUs).coerceIn(0f, 1f) else 0f
+    val played = if (t.durationUs > 0) (positionUs.toFloat() / t.durationUs).coerceIn(0f, 1f) else 0f
     BoxWithConstraints(
         Modifier.fillMaxWidth().height(56.dp)
             .focusRequester(t.requester)
@@ -527,7 +561,7 @@ private fun Timeline(t: TimelineState, marks: List<Float>) {
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Text(formatClock(t.targetUs), fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Palette.Background)
-                Text(Scrub.delta(t.targetUs, t.positionUs), fontSize = 11.sp, color = Palette.Background.copy(alpha = 0.8f))
+                Text(Scrub.delta(t.targetUs, positionUs), fontSize = 11.sp, color = Palette.Background.copy(alpha = 0.8f))
             }
         }
         Box(Modifier.align(Alignment.BottomStart).padding(bottom = 6.dp).fillMaxWidth().height(barH)) {

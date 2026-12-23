@@ -60,7 +60,7 @@ fun rememberNow(active: Boolean): Long {
 private enum class SettingsGroup { PLAYBACK, DISPLAY, PLEX, DLNA, DIAGNOSTICS, ABOUT }
 
 /** The playback settings, for the explanation shown beside the list. */
-private enum class PlaybackSetting { FRAME_RATE, RESOLUTION, AUDIO_DELAY, CLOSE_APPS, RENDERER }
+private enum class PlaybackSetting { FRAME_RATE, RESOLUTION, AUDIO_DELAY, RENDERER }
 
 /**
  * Settings: playback options (on/off and values), Plex account and servers, DLNA servers, and
@@ -80,7 +80,6 @@ fun SettingsScreen(vm: AppViewModel) {
     val matchRate by vm.matchFrameRate.collectAsState()
     val matchRes by vm.matchResolution.collectAsState()
     val delayMs by vm.audioDelayMs.collectAsState()
-    val closeApps by vm.closeOtherApps.collectAsState()
     val renderer by vm.videoRenderer.collectAsState()
     val clock24h by vm.clock24h.collectAsState()
     val first = remember { FocusRequester() }
@@ -115,10 +114,6 @@ fun SettingsScreen(vm: AppViewModel) {
                     "${if (delayMs > 0) "+" else ""}$delayMs ms",
                     onStep = { vm.adjustAudioDelay(it * AUDIO_DELAY_STEP_MS) }, onOk = { vm.adjustAudioDelay(-delayMs) },
                     modifier = row.explains(PlaybackSetting.AUDIO_DELAY),
-                )
-                SettingToggle(
-                    "Close other apps when a film starts", "Frees the memory apps in the background hold",
-                    closeApps, vm::setCloseOtherApps, row.explains(PlaybackSetting.CLOSE_APPS),
                 )
                 SettingAction(
                     "Video renderer", "OK to switch; applies from the next film",
@@ -255,12 +250,6 @@ private fun PlaybackHelp(s: PlaybackSetting) {
             SectionTitle("Audio delay")
             Note("Lip-sync adjustment, in steps of $AUDIO_DELAY_STEP_MS ms, up to ±1000 ms. Positive: the sound plays later than the picture.", Palette.Text)
             Note("Kept between films. Also in the Player's Audio panel, to adjust while watching.")
-        }
-        PlaybackSetting.CLOSE_APPS -> {
-            SectionTitle("Close other apps when a film starts")
-            Note("Asks Android to close the background processes of every app on the home screen (Plex, Netflix, Prime Video…) as a film starts. The Fire TV has little memory to spare, and apps left open hold a lot of it.", Palette.Text)
-            Note("Apps in use (music playing) and Fire TV's own services are not closed. A closed app opens from the start next time; watch progress kept by its service is not affected.")
-            Note("The diagnostic log records how much memory it freed.")
         }
         PlaybackSetting.RENDERER -> {
             SectionTitle("Video renderer")

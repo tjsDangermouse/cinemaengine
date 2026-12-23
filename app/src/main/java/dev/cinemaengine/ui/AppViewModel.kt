@@ -6,7 +6,6 @@ import android.view.Display
 import android.view.Surface
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import dev.cinemaengine.system.BackgroundApps
 import dev.cinemaengine.engine.audio.AudioCapabilityProbe
 import dev.cinemaengine.engine.audio.AudioEncodings
 import dev.cinemaengine.engine.audio.AudioEngine
@@ -62,10 +61,12 @@ import dev.cinemaengine.engine.subtitle.SubtitleFile
 import dev.cinemaengine.validation.RecentSources
 import dev.cinemaengine.validation.ValidationRecord
 import dev.cinemaengine.validation.ValidationStore
+import android.os.Looper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -996,12 +997,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Seeks the Player to [ptsUs] in the stream's clock (the timeline's scrub target). */
     fun seekTo(ptsUs: Long) {
-        player?.let { it.seekTo(ptsUs); return }
+        player?.let { it.seekTo(ptsUs); updateFilmSession(); return }
         engine?.let { dashboardSeek(it, ptsUs) }
     }
 
     fun seekBy(deltaUs: Long) {
-        player?.let { it.seekBy(deltaUs); return }
+        player?.let { it.seekBy(deltaUs); updateFilmSession(); return }
         val e = engine ?: return
         val pos = e.status.value.positionUs.takeIf { it >= 0 } ?: e.status.value.lastWrittenPtsUs.coerceAtLeast(0)
         dashboardSeek(e, pos + deltaUs)
@@ -1049,14 +1050,65 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         resumeAfterBackground = false
         pendingSurface = null
         navigate(Screen.Player)
-        // Frees the memory other apps hold in the background (Settings > Playback); doesn't hold up the start.
-        if (_closeOtherApps.value) viewModelScope.launch(Dispatchers.IO) {
-            runCatching { BackgroundApps.closeOthers(getApplication()) }
-                .onFailure { DiagnosticsLog.w("app", "Could not close other apps: ${it.javaClass.simpleName}: ${it.message}") }
-        }
         // Playback starts once the display runs at the film's rate (the HDMI re-sync would
         // otherwise interrupt the audio) and the Player screen's surface exists.
         viewModelScope.launch(Dispatchers.IO) {
+            val switched = matchDisplayMode(s)
+            if (switched) waitForAudioPassthrough(a)
+            displayReady = true
+            tryStartPlayer()
+        }
+    }
+
+    // ------------------------------------------------------------------ app lifecycle
+
+    /** Whether the app is on screen (between MainActivity's onStart and onStop). */
+    @Volatile private var appVisible = true
+
+    /** MainActivity.onStart: the app is on screen again. A film stopped by onStop restarts once its surface is back too. */
+    fun onAppStarted() {
+        appVisible = true
+        DiagnosticsLog.i("app", "App in the foreground", mapOf("filmToResume" to resumeAfterBackground))
+        if (resumeAfterBackground && pendingSurface != null) resumeFromBackground()
+        updateFilmSession()
+    }
+
+    /** MainActivity.onStop: the app has gone to the background (Home, another app, the screensaver). */
+    fun onAppStopped() {
+        appVisible = false
+        DiagnosticsLog.i("app", "App in the background", mapOf("screen" to _screen.value.toString()))
+        filmToBackground()
+        updateFilmSession()
+    }
+
+    /**
+     * Stops the film and remembers where it was, to continue from there on return. From onStop, or
+     * from the surface going (whichever comes first; the second does nothing more): the decoder
+     * must let go of the surface before it is destroyed.
+     */
+    private fun filmToBackground() {
+        notePlayerPosition()
+        stopPlayer()
+        if (_screen.value == Screen.Player && displayReady) {
+            // Fire OS puts the launcher's display mode back meanwhile; on return it switches to the
+            // film's mode again, which turns HDMI audio off for a moment. Wait for that first.
+            displayReady = false
+            resumeAfterBackground = true
+        }
+        plexNowPlaying?.let { np ->
+            if (np.lastState != null && np.lastState != "stopped") {
+                np.lastState = "stopped"
+                plex.reportTimeline(np, "stopped", np.positionMs)
+            }
+        }
+    }
+
+    private fun resumeFromBackground() {
+        resumeAfterBackground = false
+        val s = _session.value ?: return
+        val a = _selected.value ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            DiagnosticsLog.i("player", "Back from the background: waiting for the display mode and HDMI audio before restarting")
             val switched = matchDisplayMode(s)
             if (switched) waitForAudioPassthrough(a)
             displayReady = true
@@ -1068,37 +1120,65 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun onVideoSurface(surface: Surface?) {
         pendingSurface = surface
         if (surface == null) {
-            // The app went to the background: continue from here when the surface returns.
-            notePlayerPosition()
-            stopPlayer()
-            if (_screen.value == Screen.Player && displayReady) {
-                // Fire OS puts the launcher's display mode back meanwhile; on return it switches to the
-                // film's mode again, which turns HDMI audio off for a moment. Wait for that first.
-                displayReady = false
-                resumeAfterBackground = true
-            }
-            plexNowPlaying?.let { np ->
-                if (np.lastState != null && np.lastState != "stopped") {
-                    np.lastState = "stopped"
-                    plex.reportTimeline(np, "stopped", np.positionMs)
-                }
-            }
+            if (player != null || playerRunning) filmToBackground()
             return
         }
         if (resumeAfterBackground) {
-            resumeAfterBackground = false
-            val s = _session.value ?: return
-            val a = _selected.value ?: return
-            viewModelScope.launch(Dispatchers.IO) {
-                DiagnosticsLog.i("player", "Back from the background: waiting for the display mode and HDMI audio before restarting")
-                val switched = matchDisplayMode(s)
-                if (switched) waitForAudioPassthrough(a)
-                displayReady = true
-                tryStartPlayer()
-            }
+            if (appVisible) resumeFromBackground()
             return
         }
         tryStartPlayer()
+    }
+
+    // ------------------------------------------------------------------ media session and audio focus
+
+    private val filmSystemSessionLazy = lazy {
+        FilmSystemSession(
+            getApplication(),
+            object : FilmSystemSession.Controls {
+                override fun play() { player?.let { if (it.wantsPaused) it.pauseResume() } }
+                override fun pause() { player?.let { if (!it.wantsPaused) it.pauseResume() } }
+                // seekTo and seekBy update the session themselves.
+                override fun seekToFilmUs(us: Long) = seekTo((_session.value?.info?.startTimeUs ?: 0) + us)
+                override fun seekBy(deltaUs: Long) = this@AppViewModel.seekBy(deltaUs)
+                override fun nextChapter() { this@AppViewModel.nextChapter(); updateFilmSession() }
+                override fun previousChapter() { this@AppViewModel.previousChapter(); updateFilmSession() }
+                override fun stop() { if (_screen.value == Screen.Player) back() }
+            },
+        )
+    }
+    private val filmSystemSession by filmSystemSessionLazy
+
+    // After the session's fields (init blocks run in the order they appear). The media session
+    // follows the play state and the screen, not each 250 ms status update.
+    init {
+        viewModelScope.launch {
+            kotlinx.coroutines.flow.combine(_status, _screen) { st, sc -> st.state to sc }
+                .distinctUntilChanged()
+                .collect { updateFilmSession() }
+        }
+    }
+
+    /**
+     * Tells the media session what the film is doing. Called when the play state or the screen
+     * changes, on seeks and on lifecycle changes, not with every status update. Main thread only.
+     */
+    private fun updateFilmSession() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            viewModelScope.launch(Dispatchers.Main) { updateFilmSession() }
+            return
+        }
+        val p = player
+        val info = _session.value?.info
+        val start = info?.startTimeUs ?: 0
+        val pos = p?.positionUs?.takeIf { it >= 0 } ?: _status.value.positionUs
+        filmSystemSession.update(
+            on = appVisible && p != null && _screen.value == Screen.Player,
+            state = _status.value.state,
+            filmPositionUs = if (pos >= 0) pos - start else 0,
+            durationUs = info?.durationUs ?: -1,
+            title = sourceName,
+        )
     }
 
     /** The Player's surface went with the app to the background; set up the display again when it returns. */
@@ -1119,7 +1199,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // ------------------------------------------------------------------ display mode (frame-rate matching)
 
-    private val prefs = app.getSharedPreferences("player", android.content.Context.MODE_PRIVATE)
+    private val prefs = app.getSharedPreferences("player", android.content.Context.MODE_PRIVATE).also {
+        // Settings that no longer exist (the keep-alive redraw, "Close other apps"): drop their saved values.
+        if (it.contains("windowKeepAlive") || it.contains("closeOtherApps")) it.edit().remove("windowKeepAlive").remove("closeOtherApps").apply()
+    }
     private val _matchFrameRate = MutableStateFlow(prefs.getBoolean("matchFrameRate", true))
     val matchFrameRate: StateFlow<Boolean> = _matchFrameRate
     fun setMatchFrameRate(on: Boolean) {
@@ -1154,13 +1237,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         prefs.edit().putBoolean("clock24h", on).apply()
     }
 
-    /** Close other apps' background processes when a film starts, for memory (see [BackgroundApps]). */
-    private val _closeOtherApps = MutableStateFlow(prefs.getBoolean("closeOtherApps", true))
-    val closeOtherApps: StateFlow<Boolean> = _closeOtherApps
-    fun setCloseOtherApps(on: Boolean) {
-        _closeOtherApps.value = on
-        prefs.edit().putBoolean("closeOtherApps", on).apply()
-    }
 
     /** Minutes since the Fire TV last booted (sleep included), logged so a run can be tied to a boot. */
     private fun deviceUptimeMin(): Long = android.os.SystemClock.elapsedRealtime() / 60_000
@@ -1637,6 +1713,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() {
+        if (filmSystemSessionLazy.isInitialized()) filmSystemSession.release()
         closeSession()
         restoreDisplayMode()
         super.onCleared()

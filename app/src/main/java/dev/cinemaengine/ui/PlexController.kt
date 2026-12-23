@@ -136,8 +136,13 @@ class PlexController(private val app: Application, private val scope: CoroutineS
                 account.signIn(token, user.displayName)
                 _account.value = AccountState(user.displayName, account.persistent)
                 _signIn.value = null
-                onMain { if (host.currentScreen() == Screen.PlexSignIn) host.back() }
+                // A server found before signing in (at a first start) was connected without the
+                // token, and its libraries refused it (HTTP 401). Forget it, so the search below
+                // connects it again, signed in. The search starts before going back: Back from the
+                // sign-in page cancels this job, which left the error on Home (23 Dec).
+                _server.value = null
                 refreshServers()
+                onMain { if (host.currentScreen() == Screen.PlexSignIn) host.back() }
                 return@launch
             }
             if (isActive) {

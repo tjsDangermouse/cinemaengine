@@ -28,6 +28,8 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -80,6 +82,24 @@ val Poppins = FontFamily(
  * Change it here rather than resizing screens one by one.
  */
 const val UI_SCALE = 0.75f
+
+/**
+ * How bright the UI drawn over an HDR film is, as a fraction of normal. In HDR the TV shows the
+ * app's white far brighter than in SDR, so controls and subtitles glare over a dark scene.
+ */
+const val HDR_UI_BRIGHTNESS = 0.6f
+
+/**
+ * Dims everything drawn inside to [HDR_UI_BRIGHTNESS] when [hdr] is true: the content is drawn
+ * into its own layer, then darkened where it is drawn (SrcAtop keeps its transparency, so the
+ * film behind is not darkened). Does nothing in SDR, so no extra layer then.
+ */
+fun Modifier.hdrDim(hdr: Boolean): Modifier = if (!hdr) this else this
+    .graphicsLayer { compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen }
+    .drawWithContent {
+        drawContent()
+        drawRect(Color.Black.copy(alpha = 1f - HDR_UI_BRIGHTNESS), blendMode = androidx.compose.ui.graphics.BlendMode.SrcAtop)
+    }
 
 /** Draws [content] at the screen's real density, undoing [UI_SCALE] (used for subtitle text). */
 @Composable

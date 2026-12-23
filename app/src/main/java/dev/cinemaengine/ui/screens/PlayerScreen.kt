@@ -71,6 +71,7 @@ import dev.cinemaengine.ui.Palette
 import dev.cinemaengine.ui.PillButton
 import dev.cinemaengine.ui.PlexArtwork
 import dev.cinemaengine.ui.WIDE
+import dev.cinemaengine.ui.hdrDim
 import dev.cinemaengine.provider.plex.PlexServer
 import androidx.compose.ui.draw.clip
 import dev.cinemaengine.ui.TechTags
@@ -313,50 +314,63 @@ fun PlayerScreen(vm: AppViewModel) {
             modifier = Modifier.align(Alignment.Center).aspectRatio(aspect),
         )
 
-        SubtitleOverlay(
-            vm, cfg?.width ?: 0, cfg?.height ?: 0, aspect,
-            controlsShowing = overlay || panel?.choice == true,
-        )
-
-        // While the player waits (seeking, buffering, restarting the sound), the gold ring turns
-        // over the held frame once the wait has lasted RING_DELAY_MS. No text: only failures are
-        // shown as text.
-        val waiting = failure == null && (phase != null || playState == AudioEngine.State.BUFFERING ||
-            playState == AudioEngine.State.STARTING || playState == AudioEngine.State.IDLE)
-        var showRing by remember { mutableStateOf(false) }
-        LaunchedEffect(waiting) {
-            showRing = false
-            if (waiting) {
-                delay(RING_DELAY_MS)
-                showRing = true
-            }
-        }
-        if (!started) {
-            Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) { LoadingRing() }
-        } else if (waiting && showRing) {
-            LoadingRing(Modifier.align(Alignment.Center))
-        }
-
-        // The Info panel stays up while the controls hide again, so it can be read over the film.
-        if (overlay || panel?.choice == true) {
-            TransportOverlay(
-                vm, failure, paused, playPause, audioButton, subtitleButton, infoButton, versionButton, showTitle = panel != PlayerPanel.INFO,
-                timeline = TimelineState(timeline, shownUs, posUs, durUs, scrubUs, ::scrubMove, ::scrubCommit),
-                onPanel = { if (panel == it) closePanel() else panel = it }, modifier = Modifier.align(Alignment.BottomStart),
+        // Everything over the picture (subtitles, controls, panels, Up next, the ring) is dimmed
+        // together while the film is HDR, so it doesn't glare. The picture itself is untouched.
+        val plan = pv?.second
+        val hdr = cfg != null && plan != null && isHdrOutput(cfg, plan)
+        Box(Modifier.fillMaxSize().hdrDim(hdr)) {
+            SubtitleOverlay(
+                vm, cfg?.width ?: 0, cfg?.height ?: 0, aspect,
+                controlsShowing = overlay || panel?.choice == true,
             )
-        }
-        upNext?.let { u ->
-            UpNextCard(server, u, upNextPlay, onPlay = { vm.playNextEpisode() }, onCancel = { vm.cancelUpNext() }, Modifier.align(Alignment.BottomEnd))
-        }
-        when (panel) {
-            PlayerPanel.INFO -> InfoPanel(vm, Modifier.align(Alignment.TopEnd))
-            PlayerPanel.AUDIO -> AudioPanel(vm, onDone = { closePanel() }, Modifier.align(Alignment.TopEnd))
-            PlayerPanel.SUBTITLES -> SubtitlePanel(vm, onDone = { closePanel() }, Modifier.align(Alignment.TopEnd))
-            PlayerPanel.VERSIONS -> VersionPanel(vm, onDone = { closePanel() }, Modifier.align(Alignment.TopEnd))
-            null -> Unit
+
+            // While the player waits (seeking, buffering, restarting the sound), the gold ring turns
+            // over the held frame once the wait has lasted RING_DELAY_MS. No text: only failures are
+            // shown as text.
+            val waiting = failure == null && (phase != null || playState == AudioEngine.State.BUFFERING ||
+                playState == AudioEngine.State.STARTING || playState == AudioEngine.State.IDLE)
+            var showRing by remember { mutableStateOf(false) }
+            LaunchedEffect(waiting) {
+                showRing = false
+                if (waiting) {
+                    delay(RING_DELAY_MS)
+                    showRing = true
+                }
+            }
+            if (!started) {
+                Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) { LoadingRing() }
+            } else if (waiting && showRing) {
+                LoadingRing(Modifier.align(Alignment.Center))
+            }
+
+            // The Info panel stays up while the controls hide again, so it can be read over the film.
+            if (overlay || panel?.choice == true) {
+                TransportOverlay(
+                    vm, failure, paused, playPause, audioButton, subtitleButton, infoButton, versionButton, showTitle = panel != PlayerPanel.INFO,
+                    timeline = TimelineState(timeline, shownUs, posUs, durUs, scrubUs, ::scrubMove, ::scrubCommit),
+                    onPanel = { if (panel == it) closePanel() else panel = it }, modifier = Modifier.align(Alignment.BottomStart),
+                )
+            }
+            upNext?.let { u ->
+                UpNextCard(server, u, upNextPlay, onPlay = { vm.playNextEpisode() }, onCancel = { vm.cancelUpNext() }, Modifier.align(Alignment.BottomEnd))
+            }
+            when (panel) {
+                PlayerPanel.INFO -> InfoPanel(vm, Modifier.align(Alignment.TopEnd))
+                PlayerPanel.AUDIO -> AudioPanel(vm, onDone = { closePanel() }, Modifier.align(Alignment.TopEnd))
+                PlayerPanel.SUBTITLES -> SubtitlePanel(vm, onDone = { closePanel() }, Modifier.align(Alignment.TopEnd))
+                PlayerPanel.VERSIONS -> VersionPanel(vm, onDone = { closePanel() }, Modifier.align(Alignment.TopEnd))
+                null -> Unit
+            }
         }
     }
 }
+
+/**
+ * Whether the TV is sent HDR for this film: Dolby Vision on a Dolby Vision decoder, or a PQ
+ * (HDR10, and Dolby Vision played as its HDR10 base layer) or HLG picture.
+ */
+private fun isHdrOutput(c: VideoConfig, p: dev.cinemaengine.engine.video.VideoPlan): Boolean =
+    (c.dvProfile != null && p.dvMode == null) || c.isPq || c.isHlg
 
 /**
  * Up next, bottom right over the credits: the next episode's still, code and title, the seconds

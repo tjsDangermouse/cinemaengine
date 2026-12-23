@@ -33,7 +33,7 @@ class PassthroughAudioRenderer(
     override fun getMediaClock(): MediaClock = this
 
     /** After enabling and after every seek: audio starts again from the new position, paused (written ahead, not playing). */
-    override fun onPositionReset(positionUs: Long, joining: Boolean) {
+    override fun onPositionReset(positionUs: Long, joining: Boolean, sampleStreamIsResetToKeyFrame: Boolean) {
         this.positionUs = positionUs
         audio.stop()
         audio.start(paused = true)

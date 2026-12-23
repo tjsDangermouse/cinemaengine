@@ -2,6 +2,7 @@ package dev.cinemaengine.engine.player
 
 import android.content.Context
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.Looper
 import android.view.Surface
 import androidx.media3.common.PlaybackException
@@ -50,7 +51,9 @@ import kotlin.math.abs
  * choice ([PlanCodecSelector]), the audio output and master clock ([PassthroughAudioRenderer] over
  * [AudioEngine], which also does all rebuffering), subtitles and diagnostics.
  *
- * ExoPlayer is built and driven on the main thread; the operations here may be called from any.
+ * ExoPlayer is built and driven on its own thread ([playerThread], its application looper), never
+ * the screen's, so a busy or stalled screen can't hold up the picture or the player's events. The
+ * operations here may be called from any thread.
  */
 @UnstableApi
 class ExoFilmPlayer(
@@ -75,7 +78,9 @@ class ExoFilmPlayer(
         private const val MAX_DROPPED_FRAMES_TO_NOTIFY = 50
     }
 
-    private val main = Handler(Looper.getMainLooper())
+    /** ExoPlayer's application thread: its listeners and every call on it run here. Ended in [release]. */
+    private val playerThread = HandlerThread("CinemaEngine-exoplayer").apply { start() }
+    private val playerHandler = Handler(playerThread.looper)
     private val startTimeUs = session.info.startTimeUs
     private val durationUs = session.info.durationUs
 
@@ -131,12 +136,12 @@ class ExoFilmPlayer(
         _phase.value = null
     }
 
-    /** Runs [block] on the main thread and waits for it (bounded), or runs it now if already there. */
-    private fun onMain(block: () -> Unit) {
-        if (Looper.myLooper() == Looper.getMainLooper()) return block()
+    /** Runs [block] on ExoPlayer's thread and waits for it (bounded), or runs it now if already there. */
+    private fun onPlayer(block: () -> Unit) {
+        if (Looper.myLooper() == playerThread.looper) return block()
         val done = CountDownLatch(1)
-        main.post { try { block() } finally { done.countDown() } }
-        if (!done.await(10, TimeUnit.SECONDS)) DiagnosticsLog.w("player", "ExoPlayer did not answer on the main thread within 10 s")
+        if (!playerHandler.post { try { block() } finally { done.countDown() } }) return  // thread already ended
+        if (!done.await(10, TimeUnit.SECONDS)) DiagnosticsLog.w("player", "ExoPlayer did not answer on its thread within 10 s")
     }
 
     // ------------------------------------------------------------------ operations
@@ -156,7 +161,7 @@ class ExoFilmPlayer(
             videoConfig = v.first
             videoPlan = v.second
             if (!prepareAudio()) return@launch
-            onMain { build(positionUs, wantsPaused) }
+            onPlayer { build(positionUs, wantsPaused) }
             startWatch()
         }
     }
@@ -172,7 +177,7 @@ class ExoFilmPlayer(
         return true
     }
 
-    /** Builds ExoPlayer over the open session and starts it at [ptsUs] (stream clock). Main thread. */
+    /** Builds ExoPlayer over the open session and starts it at [ptsUs] (stream clock). ExoPlayer's thread. */
     private fun build(ptsUs: Long, paused: Boolean) {
         if (released) return
         val cfg = videoConfig ?: return
@@ -184,11 +189,18 @@ class ExoFilmPlayer(
         // first frame, counters) to the analytics listener below.
         val p = ExoPlayer.Builder(context, RenderersFactory { handler, videoListener, _, _, _ ->
             arrayOf<Renderer>(
-                MediaCodecVideoRenderer(context, PlanCodecSelector(plan), 0L, false, handler, videoListener, MAX_DROPPED_FRAMES_TO_NOTIFY),
+                MediaCodecVideoRenderer.Builder(context)
+                    .setMediaCodecSelector(PlanCodecSelector(plan))
+                    .setAllowedJoiningTimeMs(0L)
+                    .setEnableDecoderFallback(false)
+                    .setEventHandler(handler)
+                    .setEventListener(videoListener)
+                    .setMaxDroppedFramesToNotify(MAX_DROPPED_FRAMES_TO_NOTIFY)
+                    .build(),
                 audioRenderer,
             )
         })
-            .setLooper(Looper.getMainLooper())
+            .setLooper(playerThread.looper)
             .build()
         p.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(state: Int) {
@@ -235,7 +247,7 @@ class ExoFilmPlayer(
     }
 
     override fun pauseResume() {
-        main.post {
+        playerHandler.post {
             val p = exo ?: return@post
             p.playWhenReady = !p.playWhenReady
             wantsPaused = !p.playWhenReady
@@ -252,7 +264,7 @@ class ExoFilmPlayer(
         val target = ptsUs.coerceIn(startTimeUs, max.coerceAtLeast(startTimeUs))
         pendingSeekUs = target
         positionUs = target
-        main.post {
+        playerHandler.post {
             exo?.seekTo((target - startTimeUs) / 1000)
             if (pendingSeekUs == target) pendingSeekUs = -1
         }
@@ -278,7 +290,7 @@ class ExoFilmPlayer(
             audio.stop()
             if (!prepareAudio()) return@launch
             _phase.value = null
-            onMain { exo?.seekTo(((pos - startTimeUs) / 1000).coerceAtLeast(0)) }
+            onPlayer { exo?.seekTo(((pos - startTimeUs) / 1000).coerceAtLeast(0)) }
         }
     }
 
@@ -298,7 +310,7 @@ class ExoFilmPlayer(
         DiagnosticsLog.i("player", "Restarting from ${fmt(pos - startTimeUs)}", mapOf("reason" to reason, "renderer" to "ExoPlayer"))
         _failure.value = null
         firstFrameShown = false
-        onMain {
+        onPlayer {
             exo?.release()
             exo = null
             source = null
@@ -306,7 +318,7 @@ class ExoFilmPlayer(
         }
         audio.stop()
         if (!prepareAudio()) return
-        onMain { build(pos, wantsPaused) }
+        onPlayer { build(pos, wantsPaused) }
     }
 
     override fun release() {
@@ -314,11 +326,13 @@ class ExoFilmPlayer(
         watchJob?.cancel()
         watchJob = null
         subtitles.release()
-        onMain {
+        // Waits for ExoPlayer to let go of the surface: this runs from surfaceDestroyed too.
+        onPlayer {
             exo?.release()
             exo = null
             source = null
         }
+        playerThread.quitSafely()
         audio.stop()
         _phase.value = null
     }

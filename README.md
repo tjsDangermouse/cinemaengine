@@ -8,6 +8,12 @@
 
 CinemaEngine plays the films on your **Plex** server in full quality. Nothing is ever converted or reduced: Dolby Atmos, TrueHD and DTS-HD Master Audio reach your receiver exactly as they are on the disc, and Dolby Vision and HDR10 reach your TV untouched.
 
+## Why CinemaEngine?
+
+On a Fire TV Stick, the soundtrack you hear is often not the one in your film. Most apps, including the official Plex app, hand the audio to Fire OS, and Fire OS changes it on the way out: Dolby Digital and Dolby Digital Plus are decoded and sent on as PCM or repackaged as Dolby MAT, and DTS-HD Master Audio is cut down to its basic DTS core. You still hear sound, but your receiver no longer gets the original. Its display shows "PCM" or "Multi Ch In" instead of Dolby or DTS, and it never sees the lossless DTS-HD track at all.
+
+CinemaEngine was made to stop that. It wraps the original audio in the standard HDMI format for compressed sound itself, so Fire OS passes it through untouched, and your receiver decodes it exactly as it would from a Blu-ray player. The same care goes into the picture: films are never transcoded or scaled down, and Dolby Vision and HDR10 reach the TV as they are in the file.
+
 ## Screenshots
 
 | | |
@@ -82,7 +88,7 @@ CinemaEngine has no account of its own, no tracking and no adverts. It talks onl
 
 ## Licences and credits
 
-<!-- TODO: add the project's own LICENSE file and name it here. -->
+CinemaEngine is free software under the [MIT licence](LICENSE).
 
 CinemaEngine uses [FFmpeg](https://ffmpeg.org) (LGPL v2.1, dynamically linked, built without GPL or non-free parts), [AndroidX Media3 ExoPlayer](https://github.com/androidx/media) and Jetpack Compose (Apache 2.0), and the Poppins font (SIL Open Font License). Details and source links are in [LICENSES/THIRD_PARTY.md](LICENSES/THIRD_PARTY.md).
 

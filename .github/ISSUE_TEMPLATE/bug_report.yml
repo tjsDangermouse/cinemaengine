@@ -1,0 +1,67 @@
+name: Problem report
+description: Something doesn't play, sounds or looks wrong, or the app misbehaves
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. CinemaEngine has only been tested on one setup, so the details of yours are what make a report useful.
+        Please don't paste anything containing your Plex token or account details.
+  - type: input
+    id: version
+    attributes:
+      label: CinemaEngine version
+      description: Settings > About (bottom of Settings)
+      placeholder: "0.7.0"
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: Fire TV or Android TV device
+      description: Model and Fire OS / Android version (Settings > My Fire TV > About)
+      placeholder: "Fire TV Stick 4K Plus, Fire OS 8.1.x"
+    validations:
+      required: true
+  - type: input
+    id: chain
+    attributes:
+      label: Receiver and TV
+      description: How the Fire TV is connected (for example, Fire TV > receiver > TV)
+      placeholder: "Fire TV > Denon AVR-X1800H > LG C5"
+    validations:
+      required: true
+  - type: dropdown
+    id: surround
+    attributes:
+      label: Fire TV Surround Sound setting
+      description: Settings > Display & Sounds > Audio > Surround Sound
+      options: ["Best Available", "Dolby Digital Plus", "Dolby Digital", "Stereo", "Don't know"]
+    validations:
+      required: true
+  - type: input
+    id: server
+    attributes:
+      label: Media server
+      placeholder: "Plex Media Server 1.43, wired"
+  - type: textarea
+    id: film
+    attributes:
+      label: The film's format
+      description: From the film page's Details panel (the "i" button), for example picture, HDR and audio. A screenshot or photo is fine.
+      placeholder: "4K HEVC, Dolby Vision P7, TrueHD Atmos 7.1, MKV 60 GB"
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what you expected
+      description: Include what your receiver's display showed, if it's about sound.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to make it happen
+      placeholder: |
+        1. Open the film
+        2. Press Watch
+        3. Seek forward 10 minutes

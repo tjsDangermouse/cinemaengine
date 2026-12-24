@@ -22,7 +22,7 @@ In `app/src/main/res/font`; licence text in `docs/licenses/Poppins-OFL.txt`.
 
 ## Studied, not copied
 
-Kodi (GPL-2.0-or-later) was consulted for behaviour and approach (see `docs/AUDIO_PASSTHROUGH_RESEARCH.md`). No code from Kodi is included. Copying Kodi code would make the app GPL.
+Kodi (GPL-2.0-or-later) was consulted for behaviour and approach (see `docs/dev-notes/AUDIO_PASSTHROUGH_RESEARCH.md`). No code from Kodi is included. Copying Kodi code would make the app GPL.
 
 ## Codec trademarks
 

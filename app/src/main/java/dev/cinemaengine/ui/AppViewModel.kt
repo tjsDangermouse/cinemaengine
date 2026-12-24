@@ -884,7 +884,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             if (reading?.verdict != Verdict.PASS) {
                 DiagnosticsLog.w(
                     "audio",
-                    "Mode D sends ${stream.codecKey.label} as IEC 61937, not yet confirmed on the Denon" +
+                    "Mode D sends ${stream.codecKey.label} as IEC 61937, not yet confirmed on the receiver" +
                         (reading?.let { " (last reading: ${it.receiverFormat.label}, ${it.verdict.name})" } ?: ""),
                 )
             }

@@ -60,8 +60,8 @@ then `./gradlew assembleRelease`. Without these settings, the release build is s
 The version is set in one place, `version.properties` (`versionName=MAJOR.MINOR.PATCH`). The build works out the Android version code from it (`MAJOR*10000 + MINOR*100 + PATCH`), so raise it for every release, or Android refuses the update.
 
 1. Raise `versionName`, and optionally write `docs/release-notes/vX.Y.Z.md` (otherwise GitHub generates notes from the commits). Commit.
-2. `tools/release.sh` builds, runs the unit tests, refuses an APK not signed with the CinemaEngine key, and leaves `build/release/CinemaEngine-X.Y.Z.apk` (plus `CinemaEngine.apk` and a SHA-256 file).
-3. `tools/release.sh --publish` also tags `vX.Y.Z`, pushes the tag and creates a **draft** GitHub release with the APKs attached. Check it on GitHub, then press Publish. The README's install link (`releases/latest/download/CinemaEngine.apk`) then points to it.
+2. `tools/release.sh` builds, runs the unit tests, refuses an APK not signed with the CinemaEngine key, and leaves `build/release/CinemaEngine.apk` with a SHA-256 file.
+3. `tools/release.sh --publish` also tags `vX.Y.Z`, pushes the tag and creates a **draft** GitHub release with the APK attached. Check it on GitHub, then press Publish. The README's install link (`releases/latest/download/CinemaEngine.apk`) then points to it.
 
 Keep the release keystore and `~/.gradle/gradle.properties` backed up: an APK signed with any other key can't update an installed copy.
 
@@ -132,7 +132,7 @@ adb logcat -s CinemaEngine CinemaEngine/native CinemaEngine/ffmpeg AudioTrack Au
    - **D**: the fixed rule films use: IEC 61937 for every Dolby/DTS codec, PCM for AAC/LPCM. It fails rather than fall back.
 6. Press **Start**, read the Denon's input signal information, select what it shows, then **Save result**.
 
-See [docs/HARDWARE_TEST_PROCEDURE.md](HARDWARE_TEST_PROCEDURE.md) for the hardware validation checklist.
+See [docs/dev-notes/HARDWARE_TEST_PROCEDURE.md](dev-notes/HARDWARE_TEST_PROCEDURE.md) for the hardware validation checklist.
 
 ### Developing without the hardware
 
@@ -143,8 +143,9 @@ See [docs/HARDWARE_TEST_PROCEDURE.md](HARDWARE_TEST_PROCEDURE.md) for the hardwa
 ## Documentation
 
 - [docs/ARCHITECTURE.md](ARCHITECTURE.md): engine modules, interfaces, data flow
-- [docs/AUDIO_PASSTHROUGH_RESEARCH.md](AUDIO_PASSTHROUGH_RESEARCH.md): Android 11 audio APIs, how ExoPlayer, Kodi and FFmpeg do passthrough, and what each mode tests
-- [docs/HARDWARE_TEST_PROCEDURE.md](HARDWARE_TEST_PROCEDURE.md): step-by-step validation on the Fire Stick and Denon
-- [docs/KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md): limitations and open technical questions
+- [docs/dev-notes/AUDIO_PASSTHROUGH_RESEARCH.md](dev-notes/AUDIO_PASSTHROUGH_RESEARCH.md): Android 11 audio APIs, how ExoPlayer, Kodi and FFmpeg do passthrough, and what each mode tests
+- [docs/dev-notes/HARDWARE_TEST_PROCEDURE.md](dev-notes/HARDWARE_TEST_PROCEDURE.md): step-by-step validation on the Fire Stick and Denon
+- [docs/dev-notes/KNOWN_LIMITATIONS.md](dev-notes/KNOWN_LIMITATIONS.md): limitations and open technical questions
+- [docs/dev-notes/](dev-notes/README.md): all the development notes, dated
 - [LICENSES/THIRD_PARTY.md](../LICENSES/THIRD_PARTY.md): FFmpeg (LGPL) and other components
 

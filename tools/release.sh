@@ -35,11 +35,12 @@ fi
 
 out=build/release
 mkdir -p "$out"
-cp "$apk" "$out/CinemaEngine-$version.apk"
-cp "$apk" "$out/CinemaEngine.apk"   # fixed name for the README's .../releases/latest/download/CinemaEngine.apk
-(cd "$out" && shasum -a 256 "CinemaEngine-$version.apk" > "CinemaEngine-$version.apk.sha256")
-echo "Built $out/CinemaEngine-$version.apk"
-cat "$out/CinemaEngine-$version.apk.sha256"
+# One fixed name, so the README's .../releases/latest/download/CinemaEngine.apk always gets the
+# newest; the release page and Settings > About show the version.
+cp "$apk" "$out/CinemaEngine.apk"
+(cd "$out" && shasum -a 256 CinemaEngine.apk > CinemaEngine.apk.sha256)
+echo "Built $out/CinemaEngine.apk ($version)"
+cat "$out/CinemaEngine.apk.sha256"
 
 $publish || { echo "Not published (run with --publish to tag and draft the GitHub release)."; exit 0; }
 
@@ -48,5 +49,5 @@ git push origin "$tag"
 notes=(--generate-notes)
 [[ -f "docs/release-notes/$tag.md" ]] && notes=(--notes-file "docs/release-notes/$tag.md")
 gh release create "$tag" --draft --title "CinemaEngine $version" "${notes[@]}" \
-  "$out/CinemaEngine.apk" "$out/CinemaEngine-$version.apk" "$out/CinemaEngine-$version.apk.sha256"
+  "$out/CinemaEngine.apk" "$out/CinemaEngine.apk.sha256"
 echo "Draft release $tag created: review it on GitHub and press Publish."

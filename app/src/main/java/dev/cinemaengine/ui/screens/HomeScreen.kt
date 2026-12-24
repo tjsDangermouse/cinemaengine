@@ -68,6 +68,9 @@ import kotlinx.coroutines.launch
 /** Left edge of the content on the top-level screens. */
 val ContentStart = ScreenStart
 
+/** What belongs in "Recently added TV": Plex also lists music albums and photos there. */
+private val TV_TYPES = setOf("show", "season", "episode")
+
 /**
  * The app's root: the connected server's home, or the way to connect one. With [featuredKey]
  * (a film chosen anywhere, Home's rows included) it is that film's own page: the same hero and
@@ -98,7 +101,7 @@ private fun ServerHome(vm: AppViewModel, server: PlexServer, featuredKey: String
         // Only the three most recent: they fill the width, each with room for its details.
         home.continueWatching.take(CONTINUE_MAX).takeIf { it.isNotEmpty() }?.let { Triple("Continue watching", it, true) },
         home.recentlyAdded.filter { it.type == "movie" }.takeIf { it.isNotEmpty() }?.let { Triple("Recently added movies", it, false) },
-        home.recentlyAdded.filter { it.type != "movie" }.takeIf { it.isNotEmpty() }?.let { Triple("Recently added TV", it, false) },
+        home.recentlyAdded.filter { it.type in TV_TYPES }.takeIf { it.isNotEmpty() }?.let { Triple("Recently added TV", it, false) },
     )
     val filmPage = featuredKey != null
     // The Continue watching cards show picture and sound tags, which need each file's streams.

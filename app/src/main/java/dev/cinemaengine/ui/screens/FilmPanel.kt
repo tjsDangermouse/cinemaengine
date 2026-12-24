@@ -275,7 +275,7 @@ private fun FactTiles(st: PlexController.DetailState) {
         )
     }
     Text(
-        "Direct Play: the original file is streamed, never transcoded. Dolby and DTS go to the receiver as bitstream; only the Denon's display confirms what arrives.",
+        "Direct Play: the original file is streamed, never transcoded. Dolby and DTS go to your receiver untouched; its display shows what actually arrives.",
         fontSize = 12.sp, lineHeight = 16.sp, color = Palette.Muted, modifier = Modifier.padding(top = 4.dp),
     )
 }

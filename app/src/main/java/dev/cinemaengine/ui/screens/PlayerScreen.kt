@@ -721,8 +721,9 @@ private fun InfoPanel(vm: AppViewModel, modifier: Modifier) {
                     "Rebuffers", "${status.rebuffers}" + if (status.underruns > 0) ",  audio underruns ${status.underruns}" else "",
                     if (status.rebuffers > 0 || status.underruns > 0) Palette.Warn else Palette.Text,
                 )
-                InfoHeading("HDMI output (verified only on the TV and Denon)")
-                stream?.let { a ->
+                InfoHeading("HDMI output (check it on your TV and receiver)")
+                // Readings are saved on the test bench, which only the debug build has.
+                if (dev.cinemaengine.BuildConfig.DEBUG) stream?.let { a ->
                     val reading = remember(records, a.codecKey) { vm.store.modeBReading(a.codecKey) }
                     if (reading != null) {
                         val date = java.text.SimpleDateFormat("d MMM yyyy", java.util.Locale.UK).format(java.util.Date(reading.timeMs))
@@ -731,7 +732,7 @@ private fun InfoPanel(vm: AppViewModel, modifier: Modifier) {
                         InfoRow("Denon, earlier", "no reading saved for ${a.codecKey.label}")
                     }
                 }
-                InfoNote("The app can't see what leaves the HDMI port: the LG's info display shows the picture format, the Denon's the audio.", Palette.Muted)
+                InfoNote("The app can't see what leaves the HDMI port: your TV's info display shows the picture format, your receiver's the audio.", Palette.Muted)
             }
         }
     }

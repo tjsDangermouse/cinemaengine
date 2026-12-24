@@ -25,7 +25,7 @@ CinemaEngine was made to stop that. It wraps the original audio in the standard 
 
 ## Features
 
-- **Original Dolby and DTS bitstream passthrough**, including lossless Dolby TrueHD (with Atmos) and DTS-HD Master Audio. Dolby Digital, Dolby Digital Plus, TrueHD Atmos and DTS-HD Master Audio are confirmed on our test receiver; [other formats](#known-limitations) still need testing. AAC and similar soundtracks are decoded and sent as PCM.
+- **Original Dolby and DTS bitstream passthrough**, including lossless Dolby TrueHD and DTS-HD Master Audio. Dolby Digital, Dolby Digital Plus, TrueHD, Dolby Atmos, DTS, DTS-HD Master Audio and DTS:X are all confirmed on our test receiver. AAC and similar soundtracks are decoded and sent as PCM.
 - **Dolby Vision and HDR10**. Profile 7 films from 4K Blu-ray play as Dolby Vision Profile 8.1 where needed, without the extra enhancement layer.
 - **Automatic frame-rate matching**: the TV switches to the film's own frame rate, for smooth motion.
 - **Your Plex library**: Continue Watching, Recently Added, movies, TV shows, collections and search, with posters, cast and ratings. Sign in with a code, with no password typed on the TV. Your progress and watched status stay in sync with Plex.
@@ -77,7 +77,6 @@ Look at your receiver's display while a film plays. It should show the film's ow
 ## Known limitations
 
 - Tested on one Fire TV, one receiver and one TV so far. Other setups may behave differently.
-- DTS:X, Dolby Digital Plus with Atmos, basic DTS and TrueHD without Atmos are sent the same way as the confirmed formats, but haven't yet been checked on a receiver.
 - Some 4K Blu-ray copies carry an extra Dolby Vision layer that the Fire TV can't use. They still play in Dolby Vision or HDR10, without that layer.
 - A Plex server that can only be reached through Plex's Relay (a slow fallback connection) isn't supported.
 - Plex music and photo libraries aren't supported.

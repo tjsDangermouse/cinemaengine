@@ -1,4 +1,4 @@
-<p align="center"><img src="assets/CinemaEngine_logo.png" alt="CinemaEngine" width="420"></p>
+<p align="center"><img src="assets/readme-banner.png" alt="CinemaEngine" width="720"></p>
 
 <p align="center"><b>A home-cinema player for Fire TV that plays your films exactly as they are: the original file, the original picture and the original sound sent straight to your AV receiver.</b></p>
 

@@ -140,12 +140,15 @@ fun FilmDetailsPanel(vm: AppViewModel, item: PlexItem, start: FilmPanelStart = F
                         val watched = (full?.item ?: item).watched
                         OptionRow(if (watched) "Mark as unwatched" else "Mark as watched", { vm.plex.setWatched(rk, !watched) }, firstMod())
                         full?.notice?.let { Text(it, fontSize = 13.sp, color = if ("not saved" in it || it.startsWith("Could not")) Palette.Bad else Palette.Accent) }
-                        Text("Diagnostics", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = Palette.Muted, modifier = Modifier.padding(top = 12.dp, start = 4.dp))
-                        OptionRow(
-                            "Analyse streams", { onClose(); vm.plex.play(rk, fromStart = true, analyse = true) }, firstMod(),
-                            enabled = opening == null && full != null,
-                            subtitle = "The audio test bench: what FFmpeg finds, and the output method chosen by hand",
-                        )
+                        // The audio test bench is for development: only the debug build offers it.
+                        if (dev.cinemaengine.BuildConfig.DEBUG) {
+                            Text("Diagnostics", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = Palette.Muted, modifier = Modifier.padding(top = 12.dp, start = 4.dp))
+                            OptionRow(
+                                "Analyse streams", { onClose(); vm.plex.play(rk, fromStart = true, analyse = true) }, firstMod(),
+                                enabled = opening == null && full != null,
+                                subtitle = "The audio test bench: what FFmpeg finds, and the output method chosen by hand",
+                            )
+                        }
                     }
                     Page.AUDIO -> if (part == null) {
                         // Something focusable while the tracks load, so the remote stays in the panel.

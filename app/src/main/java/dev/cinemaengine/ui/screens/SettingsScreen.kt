@@ -162,16 +162,19 @@ fun SettingsScreen(vm: AppViewModel) {
                 SettingAction("Add DLNA server by address", null, { vm.navigate(Screen.AddServer) }, row)
             }
 
-            SettingsHeading("Diagnostics")
-            Column(Modifier.group(SettingsGroup.DIAGNOSTICS), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (session != null) {
-                    SettingAction("Back to open film (test bench)", vm.sourceName, { vm.navigate(Screen.Tracks) }, row)
+            // The test tools are for development: only the debug build lists them.
+            if (BuildConfig.DEBUG) {
+                SettingsHeading("Diagnostics")
+                Column(Modifier.group(SettingsGroup.DIAGNOSTICS), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (session != null) {
+                        SettingAction("Back to open film (test bench)", vm.sourceName, { vm.navigate(Screen.Tracks) }, row)
+                    }
+                    SettingAction("Direct URL", "Stream one HTTP address, bypassing Plex and DLNA", { vm.navigate(Screen.UrlEntry) }, row)
+                    SettingAction("Audio capabilities", null, { vm.navigate(Screen.Capabilities) }, row)
+                    SettingAction("Validation results", "What the Denon showed for each codec and mode", { vm.navigate(Screen.Results) }, row)
+                    SettingAction("Diagnostic log", null, { vm.navigate(Screen.Log) }, row)
+                    SettingAction("Export diagnostics", "To /sdcard/Download/CinemaEngine/", { vm.exportDiagnostics() }, row)
                 }
-                SettingAction("Direct URL", "Stream one HTTP address, bypassing Plex and DLNA", { vm.navigate(Screen.UrlEntry) }, row)
-                SettingAction("Audio capabilities", null, { vm.navigate(Screen.Capabilities) }, row)
-                SettingAction("Validation results", "What the Denon showed for each codec and mode", { vm.navigate(Screen.Results) }, row)
-                SettingAction("Diagnostic log", null, { vm.navigate(Screen.Log) }, row)
-                SettingAction("Export diagnostics", "To /sdcard/Download/CinemaEngine/", { vm.exportDiagnostics() }, row)
             }
 
             SettingsHeading("About")

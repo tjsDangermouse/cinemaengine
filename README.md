@@ -16,12 +16,10 @@ CinemaEngine was made to stop that. It wraps the original audio in the standard 
 
 ## Screenshots
 
-| | |
-|---|---|
-| ![Film page](docs/screenshots/film-page.jpg) | ![Film details](docs/screenshots/film-details.jpg) |
-| **Film page**: backdrop, title logo, ratings, picture and sound tags, cast | **Details**: exactly what is in the file and how it will be played |
-| ![Library](docs/screenshots/library.jpg) | ![Player](docs/screenshots/player.jpg) |
-| **Library**: your Plex movies and TV shows, with watched marks | **Player**: a minimal overlay; audio, subtitle and info panels |
+| Film page | Library | Player |
+|---|---|---|
+| ![Film page](docs/screenshots/film-page.jpg) | ![Library](docs/screenshots/library.jpg) | ![Player](docs/screenshots/player.jpg) |
+| Backdrop, title logo, ratings, picture and sound tags, cast | Your Plex movies and TV shows, with watched marks | A minimal overlay, with audio, subtitle and info panels |
 
 ## Features
 

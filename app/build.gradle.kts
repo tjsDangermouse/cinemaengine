@@ -1,7 +1,19 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
+}
+
+// The version lives in version.properties at the repo root (see the comment there).
+val appVersionName: String = Properties().apply {
+    rootProject.file("version.properties").inputStream().use { load(it) }
+}.getProperty("versionName")
+val appVersionCode: Int = run {
+    val parts = appVersionName.split('.').map { it.toInt() }
+    require(parts.size == 3 && parts.all { it in 0..99 }) { "versionName must be MAJOR.MINOR.PATCH, each 0-99: $appVersionName" }
+    parts[0] * 10000 + parts[1] * 100 + parts[2]
 }
 
 // FFmpeg is built separately by native/ffmpeg/build_ffmpeg.sh into native/ffmpeg/out/<abi>.
@@ -21,8 +33,8 @@ android {
         // Fire OS 8 is Android 11 (API 30). Nothing older is supported.
         minSdk = 30
         targetSdk = 30
-        versionCode = 6
-        versionName = "0.6.0-phase4"
+        versionCode = appVersionCode
+        versionName = appVersionName
 
         ndk {
             abiFilters += targetAbis

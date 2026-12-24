@@ -11,7 +11,7 @@ For people who want to build the app themselves or work on it. To just install i
 | `app/src/main/java/dev/cinemaengine/provider/` | Media providers, separate from the engine: `MediaProvider` interface, original-resource selection, delivery check, and `dlna/` (SSDP, device description, ContentDirectory, DIDL-Lite) and `plex/` (the native Plex client) |
 | `app/src/main/java/dev/cinemaengine/validation/` | Saved receiver readings (shown next to Mode D) and encrypted recent URLs |
 | `app/src/main/java/dev/cinemaengine/ui/` | Jetpack Compose for TV screens |
-| `native/ffmpeg/build_ffmpeg.sh` | Reproducible FFmpeg build (pinned 7.1.1, SHA-256 verified, LGPL only) |
+| `native/ffmpeg/build_ffmpeg.sh` | Reproducible FFmpeg build (pinned 7.1.6, SHA-256 verified, LGPL only) |
 | `tools/` | Synthetic test-media generator, lip-sync test film (`make_sync_test.sh`), mock DLNA server, and output-dump comparison against host FFmpeg |
 | `docs/` | Architecture, audio research, hardware test procedure, limitations |
 | `LICENSES/` | Third-party licence notes |
@@ -33,7 +33,7 @@ If you're behind a TLS-inspecting proxy, Java tools (`sdkmanager`, Gradle) need 
 ANDROID_HOME=/path/to/android-sdk ./native/ffmpeg/build_ffmpeg.sh            # armeabi-v7a (Fire TV)
 ```
 
-This downloads the official FFmpeg 7.1.1 release, verifies its SHA-256, cross-compiles shared libraries for armeabi-v7a (API 30, NEON), and refuses to finish if the configuration isn't LGPL-only. Output goes to `native/ffmpeg/out/armeabi-v7a/` (git-ignored). `BUILD_INFO.txt` records the exact configure line.
+This downloads the official FFmpeg 7.1.6 release, verifies its SHA-256, cross-compiles shared libraries for armeabi-v7a (API 30, NEON), and refuses to finish if the configuration isn't LGPL-only. Output goes to `native/ffmpeg/out/armeabi-v7a/` (git-ignored). `BUILD_INFO.txt` records the exact configure line.
 
 For smoke tests on a 64-bit-only Android emulator, also build `arm64-v8a` (`build_ffmpeg.sh arm64-v8a`) and add `-PcinemaEngineAbis=arm64-v8a` to the Gradle command. That build is never the one to install on the Fire TV.
 

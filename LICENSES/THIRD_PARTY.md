@@ -1,9 +1,9 @@
 # Third-party components
 
-## FFmpeg 7.1.1: LGPL v2.1 or later
+## FFmpeg 7.1.6: LGPL v2.1 or later
 
-- Source: https://ffmpeg.org/releases/ffmpeg-7.1.1.tar.xz
-  (SHA-256 `733984395e0dbbe5c046abda2dc49a5544e7e0e1e2366bba849222ae9e3a03b1`, pinned in `native/ffmpeg/build_ffmpeg.sh`)
+- Source: https://ffmpeg.org/releases/ffmpeg-7.1.6.tar.xz
+  (SHA-256 `d1406dea139dba8b99409d78222272fe25fe30cc5dad7e11c70874f45e4ed17f`, pinned in `native/ffmpeg/build_ffmpeg.sh`)
 - Libraries used: libavformat, libavcodec, libavutil, libswresample.
 - Built **without** `--enable-gpl` and `--enable-nonfree`. The build script refuses to finish if `CONFIG_GPL` or `CONFIG_NONFREE` is set. The app shows `avcodec_license()` and the full configure line on the Home screen and in exports.
 - FFmpeg is **dynamically linked** as separate shared libraries (`libavcodec.so` etc. in the APK). You can replace them with a modified build of the same version, as the LGPL requires, by rebuilding with the script and repackaging.

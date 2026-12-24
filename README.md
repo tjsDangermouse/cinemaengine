@@ -4,6 +4,8 @@
 
 <p align="center"><a href="https://github.com/tjsDangermouse/cinemaengine/releases/latest"><b>Download the latest release</b></a></p>
 
+<p align="center"><sub>This software uses code of <a href="https://ffmpeg.org">FFmpeg</a> licensed under the <a href="LICENSES/LGPL-2.1.txt">LGPLv2.1</a>. Its source can be downloaded <a href="https://github.com/tjsDangermouse/cinemaengine/releases/latest/download/CinemaEngine-ffmpeg-source.tar">here</a>.</sub></p>
+
 ![Home screen](docs/screenshots/home.jpg)
 
 CinemaEngine plays the films on your **Plex** server in full quality. Nothing is ever converted or reduced: Dolby Atmos, TrueHD and DTS-HD Master Audio reach your receiver exactly as they are on the disc, and Dolby Vision and HDR10 reach your TV untouched.
@@ -88,7 +90,7 @@ CinemaEngine has no account of its own, no tracking and no adverts. It talks onl
 
 CinemaEngine is free software under the [MIT licence](LICENSE).
 
-CinemaEngine uses [FFmpeg](https://ffmpeg.org) (LGPL v2.1, dynamically linked, built without GPL or non-free parts), [AndroidX Media3 ExoPlayer](https://github.com/androidx/media) and Jetpack Compose (Apache 2.0), and the Poppins font (SIL Open Font License). Details and source links are in [LICENSES/THIRD_PARTY.md](LICENSES/THIRD_PARTY.md).
+CinemaEngine uses [FFmpeg](https://ffmpeg.org) (LGPL v2.1, dynamically linked, built without GPL or non-free parts), [AndroidX Media3 ExoPlayer](https://github.com/androidx/media) and Jetpack Compose (Apache 2.0), and the Poppins font (SIL Open Font License). Details, source links and the full licence texts are in [LICENSES/THIRD_PARTY.md](LICENSES/THIRD_PARTY.md).
 
 CinemaEngine is an independent project, not affiliated with or endorsed by Plex, Amazon, Dolby, DTS or any film studio. Plex is a trademark of Plex, Inc. Dolby, Dolby Vision, Dolby Atmos and Dolby TrueHD are trademarks of Dolby Laboratories. DTS and DTS-HD are trademarks of DTS, Inc. Film posters and artwork in the screenshots belong to their respective owners and are shown only to illustrate the app.
 

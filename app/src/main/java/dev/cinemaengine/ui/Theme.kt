@@ -68,7 +68,7 @@ object Palette {
     val TechLine = Accent
 }
 
-/** Poppins (SIL Open Font License, docs/licenses/Poppins-OFL.txt): the app's one typeface. */
+/** Poppins (SIL Open Font License, LICENSES/Poppins-OFL.txt): the app's one typeface. */
 val Poppins = FontFamily(
     androidx.compose.ui.text.font.Font(dev.cinemaengine.R.font.poppins_regular, FontWeight.Normal),
     androidx.compose.ui.text.font.Font(dev.cinemaengine.R.font.poppins_medium, FontWeight.Medium),

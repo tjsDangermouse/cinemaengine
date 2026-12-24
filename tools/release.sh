@@ -3,7 +3,7 @@
 #
 #   tools/release.sh            build, check and copy to build/release/ (nothing leaves this machine)
 #   tools/release.sh --publish  also tag vX.Y.Z, push the tag and create a DRAFT GitHub release
-#                               with the APK attached; you publish the draft on GitHub yourself
+#                               with the APK and FFmpeg's source attached; you publish the draft on GitHub yourself
 #
 # Release notes: docs/release-notes/vX.Y.Z.md if it exists, otherwise GitHub's generated notes.
 # Needs the release key set up in ~/.gradle/gradle.properties (CINEMAENGINE_* entries, see
@@ -39,6 +39,10 @@ mkdir -p "$out"
 # newest; the release page and Settings > About show the version.
 cp "$apk" "$out/CinemaEngine.apk"
 (cd "$out" && shasum -a 256 CinemaEngine.apk > CinemaEngine.apk.sha256)
+for f in CinemaEngine-MIT.txt THIRD_PARTY.md LGPL-2.1.txt Apache-2.0.txt LLVM-exception.txt Poppins-OFL.txt; do
+  unzip -l "$apk" "assets/licences/$f" >/dev/null || { echo "The APK lacks the licence text $f. Refusing."; exit 1; }
+done
+tools/ffmpeg_source_bundle.sh "$out/CinemaEngine-ffmpeg-source.tar"
 echo "Built $out/CinemaEngine.apk ($version)"
 cat "$out/CinemaEngine.apk.sha256"
 
@@ -49,5 +53,5 @@ git push origin "$tag"
 notes=(--generate-notes)
 [[ -f "docs/release-notes/$tag.md" ]] && notes=(--notes-file "docs/release-notes/$tag.md")
 gh release create "$tag" --draft --title "CinemaEngine $version" "${notes[@]}" \
-  "$out/CinemaEngine.apk" "$out/CinemaEngine.apk.sha256"
+  "$out/CinemaEngine.apk" "$out/CinemaEngine.apk.sha256" "$out/CinemaEngine-ffmpeg-source.tar"
 echo "Draft release $tag created: review it on GitHub and press Publish."

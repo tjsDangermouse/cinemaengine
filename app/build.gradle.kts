@@ -23,6 +23,13 @@ val ffmpegRoot = rootProject.file("native/ffmpeg/out")
 val targetAbis: List<String> = (findProperty("cinemaEngineAbis") as String? ?: "armeabi-v7a")
     .split(',').map { it.trim() }.filter { it.isNotEmpty() }
 
+// The licence texts (LICENSES/ and the app's own LICENSE) go into the APK, for Settings > About > Licences.
+val licenceAssets by tasks.registering(Sync::class) {
+    from(rootProject.file("LICENSES"))
+    from(rootProject.file("LICENSE")) { rename { "CinemaEngine-MIT.txt" } }
+    into(layout.buildDirectory.dir("generated/licenceAssets/licences"))
+}
+
 android {
     namespace = "dev.cinemaengine"
     compileSdk = 35
@@ -99,6 +106,7 @@ android {
     sourceSets {
         getByName("main") {
             jniLibs.srcDirs(targetAbis.map { "${ffmpegRoot.absolutePath}/$it/jniLibs" })
+            assets.srcDir(layout.buildDirectory.dir("generated/licenceAssets"))
         }
     }
 
@@ -133,6 +141,8 @@ android {
         }
     }
 }
+
+tasks.named("preBuild") { dependsOn(licenceAssets) }
 
 val checkFfmpeg by tasks.registering {
     doLast {

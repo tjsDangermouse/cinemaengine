@@ -93,6 +93,8 @@ sealed interface Screen {
     data object Capabilities : Screen
     data object Results : Screen
     data object Log : Screen
+    /** The app's and its components' licence texts, under Settings > About. */
+    data object Licences : Screen
 
     // Phase 4: Plex
     data object PlexSignIn : Screen

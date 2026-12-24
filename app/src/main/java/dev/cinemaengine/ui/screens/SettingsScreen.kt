@@ -179,6 +179,7 @@ fun SettingsScreen(vm: AppViewModel) {
 
             SettingsHeading("About")
             SettingAction("CinemaEngine", null, { group = SettingsGroup.ABOUT }, row.group(SettingsGroup.ABOUT), value = BuildConfig.VERSION_NAME)
+            SettingAction("Licences", "CinemaEngine and the free software in it", { vm.navigate(Screen.Licences) }, row.group(SettingsGroup.ABOUT))
         }
 
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(top = 52.dp, bottom = 40.dp)) {
@@ -210,7 +211,10 @@ fun SettingsScreen(vm: AppViewModel) {
                 SettingsGroup.ABOUT -> {
                     SectionTitle("CinemaEngine")
                     Note("Version ${BuildConfig.VERSION_NAME}. Direct Play only: original files, no transcoding, no re-encoding.")
-                    SectionTitle("Engine")
+                    SectionTitle("Free software in this app")
+                    Note("This software uses libraries from the FFmpeg project under the LGPLv2.1. Their source code is attached to every CinemaEngine release at $RELEASES_URL.", Palette.Text)
+                    Note("Licences, below CinemaEngine in the list, has the full licence texts of everything the app includes.")
+                    SectionTitle("FFmpeg build")
                     Note(vm.ffmpegInfo.take(600))
                 }
             }
@@ -218,6 +222,8 @@ fun SettingsScreen(vm: AppViewModel) {
     }
     }
 }
+
+private const val RELEASES_URL = "github.com/tjsDangermouse/cinemaengine/releases"
 
 /** As the Player's Audio panel. */
 private const val AUDIO_DELAY_STEP_MS = 10

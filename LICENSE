@@ -19,7 +19,3 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-
-Third-party components bundled in the app (FFmpeg under the LGPL, AndroidX
-under the Apache License 2.0, the Poppins font under the SIL Open Font
-License) keep their own licences: see LICENSES/THIRD_PARTY.md.

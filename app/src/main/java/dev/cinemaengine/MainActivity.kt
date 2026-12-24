@@ -35,6 +35,7 @@ import dev.cinemaengine.ui.screens.DashboardScreen
 import dev.cinemaengine.ui.screens.PlayerScreen
 import dev.cinemaengine.ui.screens.HomeScreen
 import dev.cinemaengine.ui.screens.LibraryScreen
+import dev.cinemaengine.ui.screens.LicencesScreen
 import dev.cinemaengine.ui.screens.LogScreen
 import dev.cinemaengine.ui.screens.ResultsScreen
 import dev.cinemaengine.ui.screens.TracksScreen
@@ -175,6 +176,7 @@ class MainActivity : ComponentActivity() {
             Screen.Settings -> SettingsScreen(vm)
             Screen.PlexSignIn -> PlexSignInScreen(vm)
             Screen.PlexAddServer -> PlexAddServerScreen(vm)
+            Screen.Licences -> LicencesScreen(vm)
             Screen.PlexSearch -> PlexSearchScreen(vm)
             is Screen.PlexBrowse -> PlexBrowseScreen(vm, screen)
             // A film or episode: Home, featuring it.
@@ -184,7 +186,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun Screen.isCinemaScreen(): Boolean = when (this) {
-        Screen.Home, Screen.Settings, Screen.PlexSignIn, Screen.PlexAddServer, Screen.PlexSearch,
+        Screen.Home, Screen.Settings, Screen.PlexSignIn, Screen.PlexAddServer, Screen.PlexSearch, Screen.Licences,
         is Screen.PlexBrowse, is Screen.PlexDetail -> true
         else -> false
     }

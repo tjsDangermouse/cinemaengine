@@ -2,6 +2,7 @@ package dev.cinemaengine.provider.plex
 
 import dev.cinemaengine.engine.diagnostics.DiagnosticsLog
 import dev.cinemaengine.engine.diagnostics.Redact
+import dev.cinemaengine.engine.source.HttpRedirects
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
@@ -42,7 +43,8 @@ data class PlexClientIdentity(
 
 /**
  * Small blocking HTTP client for the Plex APIs. Every request has finite connect and read
- * timeouts, logs a redacted line, and turns error statuses into [PlexHttpException].
+ * timeouts, logs a redacted line, and turns error statuses into [PlexHttpException]. A request with
+ * a token only follows redirects on the same server ([HttpRedirects]).
  */
 object PlexHttp {
     const val CONNECT_TIMEOUT_MS = 5_000
@@ -72,13 +74,35 @@ object PlexHttp {
         readTimeoutMs: Int = READ_TIMEOUT_MS,
         maxBytes: Int = MAX_BODY,
     ): Response {
+        // A redirected PUT or POST isn't repeated elsewhere: its 3xx is reported as an error.
+        val guarded = HttpRedirects.carriesToken(headers)
+        var target = url
+        repeat(HttpRedirects.MAX_HOPS) {
+            val (response, location) = exchange(method, target, headers, form, connectTimeoutMs, readTimeoutMs, maxBytes, guarded)
+            if (response != null) return response
+            target = HttpRedirects.next(target, location)
+        }
+        throw IOException("$method ${pathOf(Redact.url(url))}: too many redirects")
+    }
+
+    /** One request: its response, or (null, Location) for a redirect the caller has to check. */
+    private fun exchange(
+        method: String,
+        url: String,
+        headers: Map<String, String>,
+        form: Map<String, Any?>?,
+        connectTimeoutMs: Int,
+        readTimeoutMs: Int,
+        maxBytes: Int,
+        guarded: Boolean,
+    ): Pair<Response?, String?> {
         val t0 = System.nanoTime()
         val safe = Redact.url(url)
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
             requestMethod = method
             connectTimeout = connectTimeoutMs
             readTimeout = readTimeoutMs
-            instanceFollowRedirects = true
+            instanceFollowRedirects = !guarded
             useCaches = false
             headers.forEach { (k, v) -> setRequestProperty(k, v) }
         }
@@ -95,6 +119,7 @@ object PlexHttp {
             } catch (e: IOException) {
                 throw IOException("$method $safe: ${Redact.text(e.message) ?: e.javaClass.simpleName}", e)
             }
+            if (guarded && method == "GET" && HttpRedirects.isRedirect(code)) return null to conn.getHeaderField("Location")
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             val body = stream?.use { input ->
                 val out = ByteArrayOutputStream()
@@ -118,7 +143,7 @@ object PlexHttp {
                 }
                 throw PlexHttpException(code, "HTTP $code from ${pathOf(safe)}$hint")
             }
-            return Response(code, body, ms)
+            return Response(code, body, ms) to null
         } finally {
             conn.disconnect()
         }

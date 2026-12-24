@@ -1,6 +1,7 @@
 package dev.cinemaengine.provider.plex
 
 import dev.cinemaengine.engine.diagnostics.DiagnosticsLog
+import dev.cinemaengine.engine.source.HttpRedirects
 import dev.cinemaengine.provider.MediaResource
 import dev.cinemaengine.provider.OriginalEvidence
 import dev.cinemaengine.provider.ResolvedMedia
@@ -159,7 +160,7 @@ class PlexServer(
     fun imageBytes(path: String, maxBytes: Int = 8 * 1024 * 1024): ByteArray {
         val absolute = path.startsWith("http://", true) || path.startsWith("https://", true)
         val target = if (absolute) path else url(path)
-        val sameServer = !absolute || runCatching { URL(path).host == URL(baseUrl).host }.getOrDefault(false)
+        val sameServer = !absolute || runCatching { HttpRedirects.sameServer(URL(path), URL(baseUrl)) }.getOrDefault(false)
         return PlexHttp.request("GET", target, if (sameServer) headers else mapOf("Accept" to "image/*"), connectTimeoutMs = 4_000, readTimeoutMs = 8_000, maxBytes = maxBytes).body
     }
 

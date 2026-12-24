@@ -15,6 +15,7 @@ import java.nio.ByteBuffer
  * - Connect and read timeouts are finite; a dropped connection is retried a limited number of times
  *   from the current offset before the error is reported.
  * - Asks DLNA servers for `contentFeatures.dlna.org`, which states whether the stream is converted.
+ * - Requests that carry a Plex token only follow redirects on the same server ([HttpRedirects]).
  * - The URL may contain credentials (e.g. X-Plex-Token); [description] and every message are redacted.
  */
 class HttpMediaSource(
@@ -32,6 +33,7 @@ class HttpMediaSource(
 
     override val description: String = Redact.url(url)
 
+    private val guarded = HttpRedirects.carriesToken(extraHeaders)
     private var connection: HttpURLConnection? = null
     private var input: InputStream? = null
     private var position = 0L
@@ -64,10 +66,30 @@ class HttpMediaSource(
         closeConnection()
         if (aborted) throw IOException("aborted")
         val t0 = System.nanoTime()
-        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+        var target = url
+        var hops = 0
+        while (true) {
+            val conn = connect(target, offset)
+            if (!guarded || !HttpRedirects.isRedirect(httpStatus)) return accept(conn, offset, t0)
+            val location = conn.getHeaderField("Location")
+            conn.disconnect()
+            try {
+                if (++hops > HttpRedirects.MAX_HOPS) throw IOException("Too many redirects from $description")
+                target = HttpRedirects.next(target, location)
+            } catch (e: IOException) {
+                lastError = e.message
+                DiagnosticsLog.e("source", e.message ?: "Redirect refused")
+                throw e
+            }
+        }
+    }
+
+    /** Sends the request for [target] from byte [offset] and waits for its status ([httpStatus]). */
+    private fun connect(target: String, offset: Long): HttpURLConnection {
+        val conn = (URL(target).openConnection() as HttpURLConnection).apply {
             connectTimeout = connectTimeoutMs
             readTimeout = readTimeoutMs
-            instanceFollowRedirects = true
+            instanceFollowRedirects = !guarded
             setRequestProperty("Range", "bytes=$offset-")
             setRequestProperty("Accept-Encoding", "identity")
             setRequestProperty("User-Agent", USER_AGENT)
@@ -85,6 +107,12 @@ class HttpMediaSource(
         }
         httpStatus = code
         requests++
+        return conn
+    }
+
+    /** Takes [conn] as the open stream at [offset], or throws when the answer isn't usable. */
+    private fun accept(conn: HttpURLConnection, offset: Long, t0: Long) {
+        val code = httpStatus
         when (code) {
             HttpURLConnection.HTTP_PARTIAL -> {
                 rangeSupported = true

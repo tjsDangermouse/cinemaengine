@@ -40,8 +40,16 @@ import kotlinx.coroutines.delay
 /** The top-level destinations, as tabs across the top of the screen. */
 enum class NavTab(val label: String) { HOME("Home"), LIBRARY("Library"), COLLECTIONS("Collections"), SETTINGS("Settings") }
 
-/** Left edge of the content on the top-level screens. */
-val ScreenStart = 32.dp
+/**
+ * The margin round the top bar: the logo's left and top edges and the clock's right edge are all
+ * this far from the screen's edges, so the bar sits evenly in the corner (24 Dec: it was 32 at the
+ * sides and about 18 at the top). The content of the top-level screens starts at the same left edge.
+ */
+val ScreenStart = 48.dp
+
+/** The top bar's height (room for the focused tab's pill) and the logo's, which is centred in it. */
+private val TopNavHeight = 40.dp
+private val LogoHeight = 33.dp // logo_header is 220 x 33 with no empty border
 
 /**
  * Logo, tabs and clock across the top of the top-level screens. The current tab is a filled
@@ -57,10 +65,10 @@ fun TopNav(vm: AppViewModel, selected: NavTab?, modifier: Modifier = Modifier, s
     val requesters = remember(tabs, selected, selectedFocus) { tabs.associateWith { if (it == selected && selectedFocus != null) selectedFocus else FocusRequester() } }
     val current = requesters[selected]
     Row(
-        modifier.fillMaxWidth().padding(start = ScreenStart, end = 28.dp, top = 14.dp).height(40.dp),
+        modifier.fillMaxWidth().padding(start = ScreenStart, end = ScreenStart, top = ScreenStart - (TopNavHeight - LogoHeight) / 2).height(TopNavHeight),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        CinemaEngineLogo(CinemaEngineLogoVariant.Header, Modifier.width(220.dp))
+        CinemaEngineLogo(CinemaEngineLogoVariant.Header, Modifier.width(220.dp).height(LogoHeight))
         Spacer(Modifier.width(44.dp))
         // Pages below the tabs (a film's page) show the logo and clock only.
         if (showTabs) Row(

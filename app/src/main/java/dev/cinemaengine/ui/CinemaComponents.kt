@@ -364,12 +364,30 @@ fun ContinueCard(
 @Composable
 private fun SmallTags(tags: List<String>, modifier: Modifier = Modifier) {
     val shape = RoundedCornerShape(4.dp)
-    Row(modifier, horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-        tags.take(3).forEach { t ->
-            Text(
-                t, fontSize = 10.sp, letterSpacing = 0.3.sp, fontWeight = FontWeight.Medium, color = Palette.TechLine, maxLines = 1,
-                modifier = Modifier.border(BorderStroke(1.dp, Palette.TechLine.copy(alpha = 0.6f)), shape).padding(horizontal = 6.dp, vertical = 1.dp),
-            )
+    // Only the tags that fit whole: in a Row the last one was squeezed into a clipped box ("Dolby"
+    // for Dolby Atmos) once the wider screen margins (24 Dec) made the cards narrower.
+    androidx.compose.ui.layout.Layout(
+        content = {
+            tags.take(3).forEach { t ->
+                Text(
+                    t, fontSize = 10.sp, letterSpacing = 0.3.sp, fontWeight = FontWeight.Medium, color = Palette.TechLine, maxLines = 1, softWrap = false,
+                    modifier = Modifier.border(BorderStroke(1.dp, Palette.TechLine.copy(alpha = 0.6f)), shape).padding(horizontal = 6.dp, vertical = 1.dp),
+                )
+            }
+        },
+        modifier = modifier,
+    ) { measurables, constraints ->
+        val gap = 6.dp.roundToPx()
+        val placeables = measurables.map { it.measure(androidx.compose.ui.unit.Constraints()) }
+        var x = 0
+        val shown = placeables.takeWhile { p ->
+            val start = if (x == 0) 0 else x + gap
+            (start + p.width <= constraints.maxWidth).also { if (it) x = start + p.width }
+        }
+        val height = shown.maxOfOrNull { it.height } ?: 0
+        layout(x, height) {
+            var px = 0
+            shown.forEach { p -> p.placeRelative(px, (height - p.height) / 2); px += p.width + gap }
         }
     }
 }

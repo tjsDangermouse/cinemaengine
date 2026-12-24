@@ -200,7 +200,7 @@ fun PlexBrowseScreen(vm: AppViewModel, screen: Screen.PlexBrowse) {
     Column(Modifier.fillMaxSize()) {
         // A page below the tabs (a collection, show or season) keeps the bar, with the tab it was opened under.
         TopNav(vm, if (!root) screen.tab else if (screen.path.endsWith("/collections")) NavTab.COLLECTIONS else NavTab.LIBRARY)
-        Column(Modifier.fillMaxSize().padding(start = ContentStart, end = 40.dp, top = 18.dp)) {
+        Column(Modifier.fillMaxSize().padding(start = ContentStart, end = ContentStart, top = 18.dp)) {
         if (root) {
             val collections = screen.path.endsWith("/collections")
             Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(bottom = 10.dp)) {

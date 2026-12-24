@@ -28,7 +28,7 @@ body:
     attributes:
       label: Receiver and TV
       description: How the Fire TV is connected (for example, Fire TV > receiver > TV)
-      placeholder: "Fire TV > Denon AVR-X1800H > LG C5"
+      placeholder: "Fire TV > AV receiver > TV"
     validations:
       required: true
   - type: dropdown

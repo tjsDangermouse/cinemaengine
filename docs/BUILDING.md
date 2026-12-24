@@ -9,7 +9,7 @@ For people who want to build the app themselves or work on it. To just install i
 | `app/src/main/cpp/` | Native engine (C++17, JNI): FFmpeg demux, audio probe, raw / IEC 61937 / PCM packetisers |
 | `app/src/main/java/dev/cinemaengine/engine/` | Engine modules in Kotlin: `source`, `demux`, `audio`, `clock`, `player` (`ExoFilmPlayer`), `exo` (feeds our demuxed packets and passthrough audio to Media3 ExoPlayer), `subtitle`, `diagnostics`, `nativebridge` |
 | `app/src/main/java/dev/cinemaengine/provider/` | Media providers, separate from the engine: `MediaProvider` interface, original-resource selection, delivery check, and `dlna/` (SSDP, device description, ContentDirectory, DIDL-Lite) and `plex/` (the native Plex client) |
-| `app/src/main/java/dev/cinemaengine/validation/` | Saved Denon readings (shown next to Mode D) and encrypted recent URLs |
+| `app/src/main/java/dev/cinemaengine/validation/` | Saved receiver readings (shown next to Mode D) and encrypted recent URLs |
 | `app/src/main/java/dev/cinemaengine/ui/` | Jetpack Compose for TV screens |
 | `native/ffmpeg/build_ffmpeg.sh` | Reproducible FFmpeg build (pinned 7.1.1, SHA-256 verified, LGPL only) |
 | `tools/` | Synthetic test-media generator, lip-sync test film (`make_sync_test.sh`), mock DLNA server, and output-dump comparison against host FFmpeg |
@@ -130,7 +130,7 @@ adb logcat -s CinemaEngine CinemaEngine/native CinemaEngine/ffmpeg AudioTrack Au
    - **B**: `ENCODING_IEC61937` bursts built by FFmpeg's spdif muxer.
    - **C**: FFmpeg decode to PCM. A reference only; never used automatically for Dolby or DTS.
    - **D**: the fixed rule films use: IEC 61937 for every Dolby/DTS codec, PCM for AAC/LPCM. It fails rather than fall back.
-6. Press **Start**, read the Denon's input signal information, select what it shows, then **Save result**.
+6. Press **Start**, read the receiver's input signal information, select what it shows, then **Save result**.
 
 
 ### Developing without the hardware

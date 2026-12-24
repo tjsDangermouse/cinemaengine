@@ -234,7 +234,7 @@ private fun PlaybackHelp(s: PlaybackSetting) {
     when (s) {
         PlaybackSetting.FRAME_RATE -> {
             SectionTitle("Match frame rate")
-            Note("Before a film starts, the TV is switched to the film's frame rate (most films: 23.976 Hz), so motion is smooth with no judder.", Palette.Text)
+            Note("Before a film starts, the TV is switched to the film's frame rate (most films: 23.976 Hz), for smooth motion.", Palette.Text)
             Note("The switch takes a second or two, and the TV and receiver re-sync their HDMI connection. The film starts once sound is accepted again.")
             Note("Off: the TV stays at the Fire TV's own rate (usually 59.94 Hz).")
         }

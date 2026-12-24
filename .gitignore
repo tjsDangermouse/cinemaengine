@@ -40,3 +40,7 @@ app/.cxx/
 
 # Downloaded test films and artwork (tools/fetch_sample_media.sh)
 test-media/
+
+# Private development notes and AI instructions: kept on this machine only
+private/
+CLAUDE.md

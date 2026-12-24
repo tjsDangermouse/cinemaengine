@@ -17,7 +17,7 @@ enum class OutputMode(val shortLabel: String, val label: String) {
 
 /**
  * Strategy actually used once Mode D is resolved. Mode D is a fixed rule, chosen from hardware
- * results on the Fire TV Stick 4K Plus (docs/dev-notes/KNOWN_LIMITATIONS.md): IEC 61937 for every Dolby/DTS
+ * results on the Fire TV Stick 4K Plus: IEC 61937 for every Dolby/DTS
  * codec, PCM for AAC/LPCM. Fire OS decodes raw AC3/E-AC3 and cuts raw DTS-HD to core, but passes
  * IEC 61937 through untouched.
  */

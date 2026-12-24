@@ -132,7 +132,6 @@ adb logcat -s CinemaEngine CinemaEngine/native CinemaEngine/ffmpeg AudioTrack Au
    - **D**: the fixed rule films use: IEC 61937 for every Dolby/DTS codec, PCM for AAC/LPCM. It fails rather than fall back.
 6. Press **Start**, read the Denon's input signal information, select what it shows, then **Save result**.
 
-See [docs/dev-notes/HARDWARE_TEST_PROCEDURE.md](dev-notes/HARDWARE_TEST_PROCEDURE.md) for the hardware validation checklist.
 
 ### Developing without the hardware
 
@@ -142,10 +141,5 @@ See [docs/dev-notes/HARDWARE_TEST_PROCEDURE.md](dev-notes/HARDWARE_TEST_PROCEDUR
 
 ## Documentation
 
-- [docs/ARCHITECTURE.md](ARCHITECTURE.md): engine modules, interfaces, data flow
-- [docs/dev-notes/AUDIO_PASSTHROUGH_RESEARCH.md](dev-notes/AUDIO_PASSTHROUGH_RESEARCH.md): Android 11 audio APIs, how ExoPlayer, Kodi and FFmpeg do passthrough, and what each mode tests
-- [docs/dev-notes/HARDWARE_TEST_PROCEDURE.md](dev-notes/HARDWARE_TEST_PROCEDURE.md): step-by-step validation on the Fire Stick and Denon
-- [docs/dev-notes/KNOWN_LIMITATIONS.md](dev-notes/KNOWN_LIMITATIONS.md): limitations and open technical questions
-- [docs/dev-notes/](dev-notes/README.md): all the development notes, dated
 - [LICENSES/THIRD_PARTY.md](../LICENSES/THIRD_PARTY.md): FFmpeg (LGPL) and other components
 

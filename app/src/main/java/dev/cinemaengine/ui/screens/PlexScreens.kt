@@ -51,7 +51,7 @@ import dev.cinemaengine.ui.TopNav
 import dev.cinemaengine.ui.FocusButton
 import dev.cinemaengine.ui.InitialFocus
 import dev.cinemaengine.ui.LocalCardFillBudget
-import dev.cinemaengine.ui.CardFillBudget
+import dev.cinemaengine.ui.rememberCardFillBudget
 import androidx.compose.runtime.CompositionLocalProvider
 import dev.cinemaengine.ui.LinesAheadPrefetchStrategy
 import dev.cinemaengine.ui.KeyValue
@@ -187,7 +187,22 @@ fun PlexBrowseScreen(vm: AppViewModel, screen: Screen.PlexBrowse) {
     val restoreIndex = remember(screen.path, loaded) { st.focusIndex.coerceIn(0, (st.items.size - 1).coerceAtLeast(0)) }
     // Three rows built ahead of the scroll, not one: see LinesAheadPrefetchStrategy.
     @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
-    val grid = rememberLazyGridState(initialFirstVisibleItemIndex = restoreIndex, prefetchStrategy = remember { LinesAheadPrefetchStrategy() })
+    // Back on a page already seen: exactly where it was scrolled, so the focused card is where it was
+    // and focusing it moves nothing. A page seen for the first time starts at its starting card.
+    val grid = rememberLazyGridState(
+        initialFirstVisibleItemIndex = if (st.scrollIndex >= 0) st.scrollIndex else restoreIndex,
+        initialFirstVisibleItemScrollOffset = if (st.scrollIndex >= 0) st.scrollOffset else 0,
+        prefetchStrategy = remember { LinesAheadPrefetchStrategy() },
+    )
+    // Leaving the page (a film's page, another tab): note the scroll on the current state for the way back.
+    androidx.compose.runtime.DisposableEffect(screen.path) {
+        onDispose {
+            vm.plex.browse.value[screen.path]?.let {
+                it.scrollIndex = grid.firstVisibleItemIndex
+                it.scrollOffset = grid.firstVisibleItemScrollOffset
+            }
+        }
+    }
     // The starting card may be below the first rows: bring it on screen so it can take the focus.
     LaunchedEffect(screen.path, loaded) {
         if (loaded && restoreIndex > 0 && grid.layoutInfo.visibleItemsInfo.none { it.index == restoreIndex }) grid.scrollToItem(restoreIndex)
@@ -238,7 +253,7 @@ fun PlexBrowseScreen(vm: AppViewModel, screen: Screen.PlexBrowse) {
             }
         }
         // New cards fill in a few per frame, grey until then, so flying down the grid never stalls it.
-        val fillBudget = remember(screen.path) { CardFillBudget() }
+        val fillBudget = rememberCardFillBudget(screen.path)
         CompositionLocalProvider(LocalCardFillBudget provides fillBudget) {
         LazyVerticalGrid(
             columns = GridCells.Adaptive(if (wide) 266.dp else 166.dp),

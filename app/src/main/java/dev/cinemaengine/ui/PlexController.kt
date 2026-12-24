@@ -481,6 +481,20 @@ class PlexController(private val app: Application, private val scope: CoroutineS
     ) {
         /** Grid position to return to (not part of equality: written on every focus move). */
         @Volatile var focusIndex: Int = 0
+        /**
+         * Where the grid was scrolled when the page was left (first visible item and its offset), or
+         * -1 before that. Only the focused card was kept until 24 Dec, so coming back put its row at
+         * the top and the TV's focus scrolling then slid the grid to bring it a third of the way down.
+         */
+        @Volatile var scrollIndex: Int = -1
+        @Volatile var scrollOffset: Int = 0
+
+        /** This copy, with [from]'s place in the grid (focus and scroll), which [copy] doesn't carry. */
+        fun keepingSpotOf(from: BrowseState): BrowseState = also {
+            focusIndex = from.focusIndex
+            scrollIndex = from.scrollIndex
+            scrollOffset = from.scrollOffset
+        }
     }
 
     private val _browse = MutableStateFlow<Map<String, BrowseState>>(emptyMap())
@@ -516,7 +530,7 @@ class PlexController(private val app: Application, private val scope: CoroutineS
         val server = _server.value ?: return
         val st = _browse.value[path] ?: return
         if (st.loading || (!st.hasMore && st.error == null)) return
-        _browse.update { it + (path to st.copy(loading = true, loadingSinceMs = now(), error = null).also { c -> c.focusIndex = st.focusIndex }) }
+        _browse.update { it + (path to st.copy(loading = true, loadingSinceMs = now(), error = null).keepingSpotOf(st)) }
         scope.launch(Dispatchers.IO) {
             val result = runCatching { server.page(path, st.nextStart) }
             _browse.update { map ->
@@ -526,7 +540,8 @@ class PlexController(private val app: Application, private val scope: CoroutineS
                     { e -> cur.copy(loading = false, error = message(e)) },
                 )
                 // A season or episode grid starts on the one to watch next; the first page decides.
-                next.focusIndex = if (cur.items.isEmpty() && next.items.isNotEmpty()) PlexEpisodes.focusIndex(next.items) else cur.focusIndex
+                next.keepingSpotOf(cur)
+                if (cur.items.isEmpty() && next.items.isNotEmpty()) next.focusIndex = PlexEpisodes.focusIndex(next.items)
                 map + (path to next)
             }
             result.onFailure { DiagnosticsLog.e("plex", "Browse failed: ${message(it)}", mapOf("path" to path)) }
@@ -571,7 +586,7 @@ class PlexController(private val app: Application, private val scope: CoroutineS
         _browse.update { map ->
             map.mapValues { (_, st) ->
                 val items = patch(st.items)
-                if (items === st.items) st else st.copy(items = items).also { c -> c.focusIndex = st.focusIndex }
+                if (items === st.items) st else st.copy(items = items).keepingSpotOf(st)
             }
         }
         _search.update { s -> s.copy(hubs = s.hubs?.map { h -> h.copy(items = patch(h.items)) }) }

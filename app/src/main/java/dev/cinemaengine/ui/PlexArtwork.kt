@@ -75,7 +75,28 @@ object PlexImages {
     private val cache = object : LruCache<String, ImageBitmap>(40 * 1024) {
         override fun sizeOf(key: String, value: ImageBitmap): Int =
             (value.width * value.height * (if (value.config == androidx.compose.ui.graphics.ImageBitmapConfig.Argb8888) 4 else 2)) / 1024
+
+        override fun entryRemoved(evicted: Boolean, key: String, oldValue: ImageBitmap, newValue: ImageBitmap?) {
+            if (newValue == null) inMemory.remove(picture(key), key)
+        }
     }
+
+    /** "server|path" of each picture in memory (not keepAlpha), with the cache key of its latest copy. */
+    private val inMemory = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private fun picture(key: String): String = key.substringBeforeLast('|')
+    private fun keep(key: String, image: ImageBitmap) {
+        cache.put(key, image)
+        if (!key.endsWith("|alpha")) inMemory[picture(key)] = key
+    }
+
+    /** True if this picture is in memory at some width (a card can then fill in at once, see CardFillBudget). */
+    fun inMemory(server: PlexServer, path: String): Boolean = inMemory.containsKey("${server.machineId}|$path")
+
+    /**
+     * This picture at whatever width is in memory, or null. For a box's first frame, before it
+     * knows its size: without it, a poster in memory still showed grey for that frame.
+     */
+    fun cachedAnyWidth(server: PlexServer, path: String): ImageBitmap? = inMemory["${server.machineId}|$path"]?.let { cache.get(it) }
     private val failed = java.util.Collections.synchronizedSet(HashSet<String>())
     /** Servers whose image shrinker failed while the original image loaded: originals only, until restart. */
     private val noShrinker = java.util.Collections.synchronizedSet(HashSet<String>())
@@ -167,14 +188,14 @@ object PlexImages {
 
     private suspend fun fetch(server: PlexServer, path: String, targetWidthPx: Int, keepAlpha: Boolean, key: String): ImageBitmap? {
         val stored = disk?.let { d -> withContext(Dispatchers.IO) { d.get(key)?.let { decode(it, targetWidthPx, keepAlpha) } } }
-        if (stored != null) return stored.also { cache.put(key, it) }
+        if (stored != null) return stored.also { keep(key, it) }
         return withContext(io) {
             cache.get(key)?.let { return@withContext it }
             try {
                 val (bmp, shrunkBytes) = if (keepAlpha) decodeBitmap(server.imageBytes(path), targetWidthPx, true) to null
                     else download(server, path, targetWidthPx)
                 val image = bmp.asImageBitmap()
-                cache.put(key, image)
+                keep(key, image)
                 disk?.put(key, shrunkBytes ?: if (keepAlpha) png(bmp) else jpeg(bmp))
                 image
             } catch (e: Exception) {
@@ -265,8 +286,11 @@ fun PlexArtwork(
         val key = if (server != null && !path.isNullOrEmpty() && targetWidthPx > 0) PlexImages.key(server, path, targetWidthPx) else null
         // Keyed, so a new picture in the same place never starts from the previous one.
         androidx.compose.runtime.key(key) {
-            val bitmap by produceState(key?.let { PlexImages.cached(it) }, key) {
-                if (key != null && value == null) value = PlexImages.load(server!!, path!!, targetWidthPx)
+            val first = key?.let { PlexImages.cached(it) }
+                ?: if (server != null && !path.isNullOrEmpty()) PlexImages.cachedAnyWidth(server, path) else null
+            val bitmap by produceState(first, key) {
+                // A copy at another width stands in until the right one is here.
+                if (key != null && PlexImages.cached(key) == null) PlexImages.load(server!!, path!!, targetWidthPx)?.let { value = it }
             }
             // [fadeIn]: a picture that arrives after the first frame fades up from nothing; one already
             // in memory is drawn at once. The fade is read in the draw phase, so nothing recomposes.
@@ -297,12 +321,16 @@ fun artworkWidthPx(boxW: Int, boxH: Int, imageAspect: Float): Int {
 
 // The card's caption styles, made once: plain BasicText with a fixed style, not tv-material Text,
 // which merges the theme's style for every line. Measuring the two lines cost ~2.8 ms a card (23 Dec).
-// Line height and spacing as the theme's body text gave the tv-material Text before, so the card keeps its height.
-private val CardTitle = TextStyle(fontFamily = Poppins, fontSize = 13.sp, lineHeight = 24.sp, letterSpacing = 0.5.sp, color = Palette.Text)
+// Each line as tall as its text needs (Poppins is about 1.45 times its size): until 24 Dec both
+// lines were 24 sp, the theme's body text, which left an empty line's worth below the year.
+private val CardTitle = TextStyle(fontFamily = Poppins, fontSize = 13.sp, lineHeight = 19.sp, letterSpacing = 0.5.sp, color = Palette.Text)
 private val CardTitleFocused = CardTitle.copy(color = Palette.Accent)
-private val CardSubtitle = CardTitle.copy(fontSize = 11.sp, color = Palette.Muted)
-/** Two caption lines of 24 sp plus the 6 dp padding above and below; sp is dp at the TV's font scale of 1. */
-private val CardCaptionHeight = (24 + 24 + 12).dp
+private val CardSubtitle = CardTitle.copy(fontSize = 11.sp, lineHeight = 16.sp, color = Palette.Muted)
+/** The caption's padding above and below its two lines. */
+private val CardCaptionTop = 6.dp
+private val CardCaptionBottom = 7.dp
+/** The two caption lines plus their padding; sp is dp at the TV's font scale of 1. */
+private val CardCaptionHeight = 19.dp + 16.dp + CardCaptionTop + CardCaptionBottom
 
 /** How much a [PlexCard] grows when focused. */
 const val CARD_FOCUS_SCALE = 1.06f
@@ -356,7 +384,7 @@ fun PlexCard(
     // CARD_FOCUS_SCALE, darker panel and a gold outline when focused, OK or Enter to open.
     val zoom by animateFloatAsState(if (focused) CARD_FOCUS_SCALE else 1f, label = "card zoom")
     // In a grid, a new card is a grey placeholder until its turn to fill in (see CardFillBudget).
-    val filled = rememberCardFilled()
+    val filled = rememberCardFilled(cached = server != null && PlexImages.inMemory(server, if (wide) item.thumb.ifEmpty { item.backdropPath } else item.posterPath))
     // The focus target comes before the zoom layer, so its bounds are the card's unscaled ones.
     // Inside the layer (as before, 23 Dec) the list scrolled to the card's zoomed bounds, which
     // change as the zoom animates: each move sideways along a row aimed at the new card at 1.0,
@@ -392,7 +420,7 @@ fun PlexCard(
                 if (filled) CardMarks(item)
             }
             // A fixed height, the two lines' own, so a card keeps its size when it fills in.
-            Column(Modifier.fillMaxWidth().height(CardCaptionHeight).padding(horizontal = 8.dp, vertical = 6.dp)) {
+            Column(Modifier.fillMaxWidth().height(CardCaptionHeight).padding(start = 8.dp, end = 8.dp, top = CardCaptionTop, bottom = CardCaptionBottom)) {
                 if (filled) {
                 BasicText(
                     if (wide && item.type == "episode") listOfNotNull(item.episodeCode, item.title).joinToString("  ·  ") else item.title,

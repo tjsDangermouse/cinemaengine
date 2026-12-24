@@ -20,6 +20,7 @@ import dev.cinemaengine.provider.plex.PlexMedia
 import dev.cinemaengine.provider.plex.PlexPart
 import dev.cinemaengine.provider.plex.PlexSection
 import dev.cinemaengine.provider.plex.PlexServer
+import dev.cinemaengine.provider.plex.PlexNetwork
 import dev.cinemaengine.provider.plex.PlexServerRecord
 import dev.cinemaengine.provider.plex.PlexTrust
 import dev.cinemaengine.provider.plex.PlexStream
@@ -39,6 +40,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.io.IOException
 
 /**
  * Phase 4: the Plex side of the app. Holds sign-in, server discovery and connection, and the
@@ -244,7 +246,7 @@ class PlexController(private val app: Application, private val scope: CoroutineS
                     async {
                         try {
                             val id = PlexServer.probe(uri, account.identity)
-                            PlexServerRecord(id.machineId, id.name.ifEmpty { uri }, id.version, null, null, false, listOf(PlexConnection(uri, true, false, "address")))
+                            PlexServerRecord(id.machineId, id.name.ifEmpty { uri }, id.version, null, null, false, listOf(PlexConnection(uri, PlexNetwork.isHome(uri), false, "address")))
                         } catch (e: Exception) {
                             synchronized(problems) { problems += "Server at ${Redact.url(uri)}: ${message(e)}" }
                             null
@@ -325,6 +327,7 @@ class PlexController(private val app: Application, private val scope: CoroutineS
                 candidates.map { c ->
                     async {
                         if (c.rejected != null) return@async ConnectAttempt(c.connection, false, "not tried: ${c.rejected}")
+                        PlexNetwork.problem(c.connection.uri)?.let { return@async ConnectAttempt(c.connection, false, "not tried: $it") }
                         val t0 = now()
                         try {
                             val id = PlexServer.probe(c.connection.uri, account.identity)
@@ -347,7 +350,12 @@ class PlexController(private val app: Application, private val scope: CoroutineS
             if (chosen == null) {
                 _connect.value = ConnectState(
                     record.name, running = false, startedMs = _connect.value?.startedMs ?: now(), attempts = attempts,
-                    error = if (candidates.isEmpty()) "Plex lists no address for this server." else "None of the server's addresses answered.",
+                    error = when {
+                        candidates.isEmpty() -> "Plex lists no address for this server."
+                        attempts.any { PlexNetwork.REFUSED in it.result } ->
+                            "It could not be reached safely. An unencrypted internet address was not used, to protect your Plex sign-in."
+                        else -> "None of the server's addresses answered."
+                    },
                 )
                 endStartup("could not connect to ${record.name}")
                 return@launch
@@ -386,12 +394,16 @@ class PlexController(private val app: Application, private val scope: CoroutineS
         _addServer.value = AddServerState(running = true)
         scope.launch(Dispatchers.IO) {
             try {
+                PlexNetwork.problem(uri)?.let { problem ->
+                    val hint = if (problem == PlexNetwork.REFUSED) ". Type the address with https:// in front, or use the server's home address" else ""
+                    throw IOException(problem + hint)
+                }
                 val id = PlexServer.probe(uri, account.identity)
                 account.addManualServer(uri)
                 DiagnosticsLog.i("plex", "Server added by address", mapOf("address" to Redact.url(uri), "name" to id.name, "version" to id.version))
                 val known = (_servers.value + account.confirmedServers).filter { it.machineId == id.machineId }.maxByOrNull { it.inAccount }
-                val record = known?.copy(connections = (listOf(PlexConnection(uri, true, false, "address")) + known.connections).distinctBy { it.uri.lowercase() })
-                    ?: PlexServerRecord(id.machineId, id.name.ifEmpty { uri }, id.version, null, null, false, listOf(PlexConnection(uri, true, false, "address")))
+                val record = known?.copy(connections = (listOf(PlexConnection(uri, PlexNetwork.isHome(uri), false, "address")) + known.connections).distinctBy { it.uri.lowercase() })
+                    ?: PlexServerRecord(id.machineId, id.name.ifEmpty { uri }, id.version, null, null, false, listOf(PlexConnection(uri, PlexNetwork.isHome(uri), false, "address")))
                 _servers.value = PlexTrust.merge(listOf(record), _servers.value, lastServer = account.lastServer)
                 _addServer.value = AddServerState()
                 onMain { host.back() }

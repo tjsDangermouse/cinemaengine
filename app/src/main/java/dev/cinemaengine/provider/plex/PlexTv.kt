@@ -38,8 +38,8 @@ class PlexTv(private val identity: PlexClientIdentity, private val baseUrl: Stri
 
 /**
  * Chooses how to reach a server. Order: local HTTPS (plex.direct), local HTTP, remote HTTPS,
- * remote HTTP. Plex Relay is never used: it is limited to about 2 Mb/s, far below an original
- * file's bitrate, so it would only ever stall.
+ * and never unencrypted HTTP across the internet ([PlexNetwork]). Plex Relay is never used: it is
+ * limited to about 2 Mb/s, far below an original file's bitrate, so it would only ever stall.
  */
 object PlexConnections {
 

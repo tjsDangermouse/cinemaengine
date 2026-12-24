@@ -10,15 +10,19 @@
 - No FFmpeg source files are modified. The exact configuration is recorded in `native/ffmpeg/out/<abi>/BUILD_INFO.txt`.
 - The LGPL v2.1 text is at https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html and in the FFmpeg source tarball (`COPYING.LGPLv2.1`).
 
-## AndroidX, Jetpack Compose, Compose for TV, Kotlin coroutines: Apache License 2.0
+## AndroidX (including Media3 ExoPlayer), Jetpack Compose, Compose for TV, Kotlin coroutines: Apache License 2.0
 
 Fetched from Google Maven and Maven Central as declared in `gradle/libs.versions.toml`.
+
+## Poppins font: SIL Open Font License 1.1
+
+In `app/src/main/res/font`; licence text in `docs/licenses/Poppins-OFL.txt`.
 
 ## Android NDK C++ runtime (`libc++_shared.so`): Apache License 2.0 with LLVM exceptions
 
 ## Studied, not copied
 
-Kodi (GPL-2.0-or-later) and ExoPlayer/Media3 (Apache-2.0) were consulted for behaviour and approach (see `docs/AUDIO_PASSTHROUGH_RESEARCH.md`). No code from Kodi is included. Copying Kodi code would make the app GPL.
+Kodi (GPL-2.0-or-later) was consulted for behaviour and approach (see `docs/AUDIO_PASSTHROUGH_RESEARCH.md`). No code from Kodi is included. Copying Kodi code would make the app GPL.
 
 ## Codec trademarks
 

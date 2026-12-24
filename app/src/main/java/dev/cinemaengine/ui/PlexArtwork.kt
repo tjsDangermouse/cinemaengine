@@ -55,6 +55,7 @@ import dev.cinemaengine.engine.diagnostics.Redact
 import dev.cinemaengine.provider.plex.PlexItem
 import dev.cinemaengine.provider.plex.PlexServer
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -121,10 +122,50 @@ object PlexImages {
     fun key(server: PlexServer, path: String, targetWidthPx: Int, keepAlpha: Boolean = false): String =
         "${server.machineId}|$path|$targetWidthPx" + if (keepAlpha) "|alpha" else ""
 
+    /** A picture being fetched, and how many are waiting for it. */
+    private class Pending { lateinit var job: kotlinx.coroutines.Deferred<ImageBitmap?>; val waiters = java.util.concurrent.atomic.AtomicInteger() }
+
+    /** Pictures being fetched, so a second ask (the film page after its warm-up) waits for the first instead of downloading again. */
+    private val inFlight = java.util.concurrent.ConcurrentHashMap<String, Pending>()
+    private val loads = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.Default)
+
+    /**
+     * The picture, from memory, storage or the server, or null if it can't be had. One fetch per
+     * picture however many ask; it is called off only when every caller has stopped waiting (cards
+     * scrolled away), so a fast scroll doesn't leave a queue of pictures nobody will see.
+     */
     suspend fun load(server: PlexServer, path: String, targetWidthPx: Int, keepAlpha: Boolean = false): ImageBitmap? {
         val key = key(server, path, targetWidthPx, keepAlpha)
-        cache.get(key)?.let { shown(key); return it }
-        if (key in failed) return null
+        while (true) {
+            cache.get(key)?.let { shown(key); return it }
+            if (key in failed) return null
+            val pending = inFlight[key] ?: Pending().let { fresh ->
+                fresh.job = loads.async(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+                    try { fetch(server, path, targetWidthPx, keepAlpha, key) } finally { inFlight.remove(key, fresh) }
+                }
+                // A lazy job that lost the race never starts, so it never runs its body.
+                inFlight.putIfAbsent(key, fresh)?.also { fresh.job.cancel() } ?: fresh.also { it.job.start() }
+            }
+            pending.waiters.incrementAndGet()
+            try {
+                return pending.job.await()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                val left = pending.waiters.decrementAndGet()
+                if (kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]?.isActive == false) {
+                    // This caller stopped waiting; the last one out calls the fetch off.
+                    if (left == 0 && !pending.job.isCompleted) { pending.job.cancel(); inFlight.remove(key, pending) }
+                    throw e
+                }
+                // The fetch was called off just as this caller came to it: start another.
+                continue
+            }
+        }
+    }
+
+    /** True once [load] has given up on this picture (until restart). */
+    fun failed(key: String): Boolean = key in failed
+
+    private suspend fun fetch(server: PlexServer, path: String, targetWidthPx: Int, keepAlpha: Boolean, key: String): ImageBitmap? {
         val stored = disk?.let { d -> withContext(Dispatchers.IO) { d.get(key)?.let { decode(it, targetWidthPx, keepAlpha) } } }
         if (stored != null) return stored.also { cache.put(key, it) }
         return withContext(io) {
@@ -191,6 +232,12 @@ object PlexImages {
 
 /** The shape of a poster or headshot (width ÷ height). */
 const val TALL = 2f / 3f
+
+/** The width the title logo is loaded at (the original file, for its transparency), on the film page and the Player. */
+const val TITLE_LOGO_WIDTH_PX = 800
+
+/** How long a film page's backdrop and title logo take to fade in when they arrive after the page. */
+const val ARTWORK_FADE_MS = 400
 /** The shape of a backdrop or episode still (width ÷ height). */
 const val WIDE = 16f / 9f
 
@@ -207,6 +254,7 @@ fun PlexArtwork(
     modifier: Modifier = Modifier,
     contentScale: ContentScale = ContentScale.Crop,
     alpha: Float = 1f,
+    fadeIn: Boolean = false,
 ) {
     // The box's size, noted from layout by a plain Box: BoxWithConstraints builds a separate
     // composition for every picture, ~2 ms a card on the Fire TV with its measuring (23 Dec). The
@@ -216,12 +264,23 @@ fun PlexArtwork(
         val targetWidthPx = artworkWidthPx(size.width, size.height, imageAspect)
         val key = if (server != null && !path.isNullOrEmpty() && targetWidthPx > 0) PlexImages.key(server, path, targetWidthPx) else null
         // Keyed, so a new picture in the same place never starts from the previous one.
-        val bitmap by androidx.compose.runtime.key(key) {
-            produceState(key?.let { PlexImages.cached(it) }, key) {
+        androidx.compose.runtime.key(key) {
+            val bitmap by produceState(key?.let { PlexImages.cached(it) }, key) {
                 if (key != null && value == null) value = PlexImages.load(server!!, path!!, targetWidthPx)
             }
+            // [fadeIn]: a picture that arrives after the first frame fades up from nothing; one already
+            // in memory is drawn at once. The fade is read in the draw phase, so nothing recomposes.
+            val fade = if (fadeIn) remember { androidx.compose.animation.core.Animatable(if (bitmap != null) 1f else 0f) } else null
+            if (fade != null) androidx.compose.runtime.LaunchedEffect(bitmap != null) {
+                if (bitmap != null) fade.animateTo(1f, androidx.compose.animation.core.tween(ARTWORK_FADE_MS))
+            }
+            bitmap?.let {
+                Image(
+                    it, contentDescription = null, contentScale = contentScale, alpha = alpha,
+                    modifier = Modifier.fillMaxSize().then(if (fade != null) Modifier.graphicsLayer { this.alpha = fade.value } else Modifier),
+                )
+            }
         }
-        bitmap?.let { Image(it, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = contentScale, alpha = alpha) }
     }
 }
 

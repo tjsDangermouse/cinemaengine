@@ -8,6 +8,8 @@ import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.draw.alpha
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -120,6 +122,10 @@ private fun ServerHome(vm: AppViewModel, server: PlexServer, featuredKey: String
     var panelFor by remember(featuredKey) { mutableStateOf<PlexItem?>(null) }
     var panelStart by remember(featuredKey) { mutableStateOf(FilmPanelStart.DETAILS) }
     val heroDetail = hero?.let { details[it.ratingKey] }
+    // What the film page already had when it opened (usually all of it, fetched while its card had
+    // the focus). Only what arrives after that fades in; a page that opens complete doesn't flicker.
+    val fullAtOpen = remember(featuredKey) { featuredKey?.let { details[it]?.full } == true }
+    val relatedAtOpen = remember(featuredKey) { featuredKey?.let { details[it]?.related } != null }
     // The badges need the file's streams, which lists don't carry: fetch them once the focus rests.
     LaunchedEffect(hero?.ratingKey) {
         val h = hero ?: return@LaunchedEffect
@@ -198,7 +204,7 @@ private fun ServerHome(vm: AppViewModel, server: PlexServer, featuredKey: String
                 ) {
                     when {
                         hero != null -> {
-                            Hero(hero, heroDetail, server, summaryLines = 6)
+                            Hero(hero, heroDetail, server, summaryLines = 6, fadeLate = !fullAtOpen)
                             Row(
                                 Modifier.padding(top = 20.dp).focusGroup(),
                                 horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically,
@@ -273,7 +279,7 @@ private fun ServerHome(vm: AppViewModel, server: PlexServer, featuredKey: String
             // The film page: who is in it, then films like it (the server's related hubs).
             val full = heroDetail?.takeIf { it.full }?.item
             if (filmPage && full != null && full.cast.isNotEmpty()) item(key = "cast") {
-                Column(Modifier.padding(top = 30.dp)) {
+                LateFade(!fullAtOpen, Modifier.padding(top = 30.dp)) {
                     Text("Cast", fontSize = 22.sp, fontWeight = FontWeight.SemiBold, color = Palette.Text, modifier = Modifier.padding(start = ContentStart + 2.dp, bottom = 4.dp))
                     CompositionLocalProvider(LocalBringIntoViewSpec provides tvScroll) {
                         LazyRow(contentPadding = PaddingValues(horizontal = ContentStart, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -284,13 +290,13 @@ private fun ServerHome(vm: AppViewModel, server: PlexServer, featuredKey: String
             }
             val related = heroDetail?.related.orEmpty()
             if (filmPage && related.isNotEmpty()) item(key = "related") {
-                Column(Modifier.padding(top = 22.dp)) {
+                LateFade(!relatedAtOpen, Modifier.padding(top = 22.dp)) {
                     Text("More like this", fontSize = 22.sp, fontWeight = FontWeight.SemiBold, color = Palette.Text, modifier = Modifier.padding(start = ContentStart + 2.dp, bottom = 4.dp))
                     val gap = 14.dp
                     CompositionLocalProvider(LocalBringIntoViewSpec provides tvScroll) {
                         LazyRow(contentPadding = PaddingValues(horizontal = ContentStart, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(gap)) {
                             itemsIndexed(related, key = { i, it -> "$i:${it.ratingKey}" }) { _, item ->
-                                StillCard(server, item, { vm.plex.openItem(item) }, width = (screenWidth - ContentStart * 2 - gap * 3) / 4)
+                                StillCard(server, item, { vm.plex.openItem(item) }, width = (screenWidth - ContentStart * 2 - gap * 3) / 4, onFocused = { vm.plex.warmFilmPage(item) })
                             }
                         }
                     }
@@ -315,8 +321,9 @@ private fun ServerHome(vm: AppViewModel, server: PlexServer, featuredKey: String
                                     server, item, { feature(item, title, i) }, mark,
                                     width = (screenWidth - ContentStart * 2 - gap * (CONTINUE_MAX - 1)) / CONTINUE_MAX, posterWidth = posterWidth,
                                     tags = techTags(details[item.ratingKey]?.takeIf { it.full }, item.media.firstOrNull()),
+                                    onFocused = { vm.plex.warmFilmPage(item) },
                                 )
-                                else PosterCard(server, item, { feature(item, title, i) }, mark, width = posterWidth)
+                                else PosterCard(server, item, { feature(item, title, i) }, mark, width = posterWidth, onFocused = { vm.plex.warmFilmPage(item) })
                             }
                         }
                     }
@@ -398,7 +405,7 @@ private val HomeBackground = androidx.compose.ui.graphics.Brush.verticalGradient
 
 /** The film page's top: title (or its logo), facts, ratings, summary and credits. */
 @Composable
-private fun Hero(item: PlexItem, detail: PlexController.DetailState?, server: PlexServer, summaryLines: Int = 2) {
+private fun Hero(item: PlexItem, detail: PlexController.DetailState?, server: PlexServer, summaryLines: Int = 2, fadeLate: Boolean = false) {
     if (item.type == "episode") {
         Text(item.grandparentTitle, fontSize = 17.sp, fontWeight = FontWeight.Medium, color = Palette.Accent, maxLines = 1)
     }
@@ -422,8 +429,22 @@ private fun Hero(item: PlexItem, detail: PlexController.DetailState?, server: Pl
         Text(state, fontSize = 17.sp, fontWeight = FontWeight.Medium, color = color)
         if (meta.isNotEmpty()) Text("  ·  $meta", fontSize = 17.sp, color = Palette.Text)
     }
-    dev.cinemaengine.ui.TechTags(techTags(detail?.takeIf { it.full }, item.media.firstOrNull()), Modifier.padding(top = 8.dp, bottom = 2.dp))
-    if (item.ratings.isNotEmpty()) Ratings(item.ratings)
+    // The tags and ratings come with the full metadata. Until it is in, their lines keep their
+    // height (drawn invisibly), so the summary and the buttons don't move down when they arrive.
+    val full = detail?.full == true
+    val waiting = item.isPlayable && !full && detail?.error == null
+    val tagsModifier = Modifier.padding(top = 8.dp, bottom = 2.dp)
+    when {
+        full -> LateFade(fadeLate) { dev.cinemaengine.ui.TechTags(techTags(detail, item.media.firstOrNull()), tagsModifier) }
+        waiting -> dev.cinemaengine.ui.TechTags(listOf("4K UHD"), tagsModifier.alpha(0f))
+        else -> dev.cinemaengine.ui.TechTags(techTags(null, item.media.firstOrNull()), tagsModifier)
+    }
+    when {
+        // Composed first either as the page opens (ratings in the list entry: no fade) or when the
+        // full metadata brings them (a fade if that was after the page opened). Likewise the credits.
+        item.ratings.isNotEmpty() -> LateFade(fadeLate && full) { Ratings(item.ratings) }
+        waiting -> Box(Modifier.alpha(0f)) { Ratings(listOf(dev.cinemaengine.provider.plex.PlexRating("imdb", false, 8.0, ""))) }
+    }
     if (item.summary.isNotEmpty()) {
         Text(
             item.summary, fontSize = 15.sp, lineHeight = 21.sp, color = Palette.Text.copy(alpha = 0.92f),
@@ -438,13 +459,34 @@ private fun Hero(item: PlexItem, detail: PlexController.DetailState?, server: Pl
         item.writers.filter { it !in both }.takeIf { it.isNotEmpty() }?.let { "Written by ${it.take(3).joinToString(", ")}" },
     )
     if (credits.isNotEmpty()) {
-        Text(credits.joinToString("  ·  "), fontSize = 13.sp, color = Palette.Muted, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 8.dp))
+        LateFade(fadeLate && full) {
+            Text(credits.joinToString("  ·  "), fontSize = 13.sp, color = Palette.Muted, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 8.dp))
+        }
     }
 }
 
 /**
- * The film's title logo when Plex has one, else [fallback] (the title as text), which also stands
- * in while the logo loads and stays if it fails. Used on the film page and the Player's controls.
+ * [content], faded in over [LATE_FADE_MS] when it is composed if [fade] (it arrived after the film
+ * page opened), else drawn at once. The fade is read in the draw phase, so nothing recomposes.
+ */
+@Composable
+private fun LateFade(fade: Boolean, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    val alpha = remember { androidx.compose.animation.core.Animatable(if (fade) 0f else 1f) }
+    androidx.compose.runtime.LaunchedEffect(Unit) { alpha.animateTo(1f, androidx.compose.animation.core.tween(LATE_FADE_MS)) }
+    Column(modifier.graphicsLayer { this.alpha = alpha.value }) { content() }
+}
+
+private const val LATE_FADE_MS = 300
+
+/**
+ * The film's title logo when Plex has one, else [fallback] (the title as text).
+ *
+ * With a logo, its box ([modifier]'s size) is kept from the first frame, so nothing below moves when
+ * the picture arrives. A logo already in memory (fetched while its card had the focus, see
+ * PlexController.warmFilmPage) is drawn at once; one that arrives later fades in. The text stands in,
+ * faded in within the same box, only if the logo fails or is still missing after [LOGO_WAIT_MS], and
+ * gives way to the logo if that turns up after all. Until 24 Dec the text showed first and the taller
+ * logo replaced it a moment later, pushing the page down. Used on the film page and the Player's controls.
  */
 @Composable
 fun TitleLogo(
@@ -454,26 +496,44 @@ fun TitleLogo(
     modifier: Modifier = Modifier.padding(top = 4.dp, bottom = 6.dp).height(100.dp).fillMaxWidth(0.85f),
     fallback: @Composable () -> Unit,
 ) {
-    val bitmap = if (logo.isEmpty() || server == null) null else {
-        val key = dev.cinemaengine.ui.PlexImages.key(server, logo, LOGO_WIDTH_PX, keepAlpha = true)
-        // Keyed, so another film's page never starts from the previous film's logo.
-        androidx.compose.runtime.key(key) {
-            androidx.compose.runtime.produceState(dev.cinemaengine.ui.PlexImages.cached(key), key) {
-                if (value == null) value = dev.cinemaengine.ui.PlexImages.load(server, logo, LOGO_WIDTH_PX, keepAlpha = true)
-            }.value
+    if (logo.isEmpty() || server == null) { fallback(); return }
+    val images = dev.cinemaengine.ui.PlexImages
+    val key = images.key(server, logo, dev.cinemaengine.ui.TITLE_LOGO_WIDTH_PX, keepAlpha = true)
+    // Keyed, so another film's page never starts from the previous film's logo.
+    androidx.compose.runtime.key(key) {
+        // Gave up: the logo failed (now or earlier in this run) or took longer than LOGO_WAIT_MS.
+        var gaveUp by remember { mutableStateOf(images.failed(key)) }
+        val bitmap by androidx.compose.runtime.produceState(images.cached(key), key) {
+            if (value == null) value = images.load(server, logo, dev.cinemaengine.ui.TITLE_LOGO_WIDTH_PX, keepAlpha = true)
+            if (value == null) gaveUp = true
         }
-    }
-    if (bitmap != null) {
-        androidx.compose.foundation.Image(
-            bitmap, contentDescription = title, contentScale = androidx.compose.ui.layout.ContentScale.Fit, alignment = Alignment.CenterStart,
-            modifier = modifier,
-        )
-    } else {
-        fallback()
+        androidx.compose.runtime.LaunchedEffect(Unit) { delay(LOGO_WAIT_MS); gaveUp = true }
+        val showText = bitmap == null && gaveUp
+        val logoFade = remember { androidx.compose.animation.core.Animatable(if (bitmap != null) 1f else 0f) }
+        androidx.compose.runtime.LaunchedEffect(bitmap != null) {
+            if (bitmap != null) logoFade.animateTo(1f, androidx.compose.animation.core.tween(LOGO_FADE_MS))
+        }
+        Box(modifier, contentAlignment = Alignment.CenterStart) {
+            bitmap?.let {
+                androidx.compose.foundation.Image(
+                    it, contentDescription = title, contentScale = androidx.compose.ui.layout.ContentScale.Fit, alignment = Alignment.CenterStart,
+                    modifier = Modifier.fillMaxSize().graphicsLayer { alpha = logoFade.value },
+                )
+            }
+            androidx.compose.animation.AnimatedVisibility(
+                showText,
+                enter = androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(LOGO_FADE_MS)),
+                exit = androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(LOGO_FADE_MS)),
+            ) { fallback() }
+        }
     }
 }
 
-private const val LOGO_WIDTH_PX = 800
+/** How long the film page leaves the logo's box empty for a logo still loading before it shows the title as text. */
+private const val LOGO_WAIT_MS = 800L
+
+/** The title logo's fade when it arrives after the page (shorter than the backdrop's, so the title is first). */
+private const val LOGO_FADE_MS = 200
 
 /** "IMDb 7.4   Rotten Tomatoes 89%   Audience 71%": the source muted, the score bright. */
 @Composable

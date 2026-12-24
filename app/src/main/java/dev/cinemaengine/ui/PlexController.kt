@@ -662,6 +662,29 @@ class PlexController(private val app: Application, private val scope: CoroutineS
         reloadDetail(item.ratingKey)
     }
 
+    private var warmJob: Job? = null
+
+    /**
+     * A card has the focus: once it has kept it for a moment, fetch what its film page shows first
+     * (the title logo, the full-screen backdrop and the full metadata), so the page opens with them
+     * in place instead of filling in a moment later. One film at a time; moving on cancels the
+     * wait, so flying along a row fetches nothing. Plex's own apps open their pages the same way.
+     */
+    fun warmFilmPage(item: PlexItem) {
+        warmJob?.cancel()
+        if (!item.isPlayable) return
+        val server = _server.value ?: return
+        warmJob = scope.launch {
+            delay(WARM_DWELL_MS)
+            // The backdrop's key must match the film page's own ask: the whole screen, as HeroBackdrop.
+            val screen = app.resources.displayMetrics
+            val backdropWidth = artworkWidthPx(screen.widthPixels, screen.heightPixels, WIDE)
+            if (item.logo.isNotEmpty()) launch { PlexImages.load(server, item.logo, TITLE_LOGO_WIDTH_PX, keepAlpha = true) }
+            if (item.backdropPath.isNotEmpty()) launch { PlexImages.load(server, item.backdropPath, backdropWidth) }
+            prefetchDetail(item)
+        }
+    }
+
     /**
      * Home's Watch button: plays the item from its resume point, loading its full metadata first
      * if needed (gives up after the usual request limit). Shows and collections open instead.
@@ -931,6 +954,8 @@ class PlexController(private val app: Application, private val scope: CoroutineS
         const val GDM_WINDOW_MS = 3_000L
         /** The longest the start-up splash waits for the last server's home before giving up. */
         const val STARTUP_LIMIT_MS = 30_000L
+        /** How long a card keeps the focus before its film page is fetched ahead ([warmFilmPage]). */
+        const val WARM_DWELL_MS = 350L
         /** For loading notes: the longest a single Plex request can take. */
         const val REQUEST_LIMIT_S = (PlexHttp.CONNECT_TIMEOUT_MS + PlexHttp.READ_TIMEOUT_MS) / 1000
     }

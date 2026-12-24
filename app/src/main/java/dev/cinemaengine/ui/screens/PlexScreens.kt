@@ -257,6 +257,7 @@ fun PlexBrowseScreen(vm: AppViewModel, screen: Screen.PlexBrowse) {
                     wide = wide,
                     onFocused = {
                         st.focusIndex = i
+                        vm.plex.warmFilmPage(item)
                         if (i >= st.items.size - 12) vm.plex.loadMore(screen.path)
                     },
                 )
@@ -321,6 +322,7 @@ fun PlexSearchScreen(vm: AppViewModel) {
                             "episode" -> listOfNotNull(item.grandparentTitle, item.episodeCode).joinToString(" · ")
                             else -> null
                         },
+                        onFocused = { vm.plex.warmFilmPage(item) },
                     )
                 }
             }

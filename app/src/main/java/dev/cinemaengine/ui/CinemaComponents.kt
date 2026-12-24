@@ -67,8 +67,10 @@ import dev.cinemaengine.provider.plex.PlexServer
 @Composable
 fun HeroBackdrop(server: PlexServer?, path: String?, modifier: Modifier = Modifier, dim: Float = 1f) {
     Box(modifier) {
+        // A backdrop already in memory (fetched while its card had the focus) is there from the first
+        // frame; one that arrives later fades up from the page's dark background instead of popping in.
         Crossfade(path, animationSpec = tween(450), label = "backdrop") { p ->
-            PlexArtwork(server, p, WIDE, Modifier.fillMaxSize())
+            PlexArtwork(server, p, WIDE, Modifier.fillMaxSize(), fadeIn = true)
         }
         Box(
             Modifier.fillMaxSize().background(

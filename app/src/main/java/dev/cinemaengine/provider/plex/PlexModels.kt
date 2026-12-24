@@ -351,6 +351,11 @@ data class PlexConnection(
         if (relay) append(" relay")
         append(" ($source)")
     }
+
+    companion object {
+        /** [source] of an address that only LAN discovery gave: unproven, see [PlexTrust]. */
+        const val GDM = "GDM"
+    }
 }
 
 /** A server as known from plex.tv, GDM or a manual address, before connecting. */
@@ -364,8 +369,10 @@ data class PlexServerRecord(
     val accessToken: String?,
     val httpsRequired: Boolean,
     val connections: List<PlexConnection>,
+    /** plex.tv lists this server for the signed-in account: only then is it sent a token ([PlexTrust]). */
+    val inAccount: Boolean = false,
 ) {
-    override fun toString(): String = "PlexServerRecord($name, $machineId, owned=$owned, connections=${connections.map { it.label }})"
+    override fun toString(): String = "PlexServerRecord($name, $machineId, inAccount=$inAccount, owned=$owned, connections=${connections.map { it.label }})"
 }
 
 object PlexParser {
@@ -565,6 +572,7 @@ object PlexParser {
                             PlexConnection("http://$address:$port", local = true, relay = false, source = "plex.tv")
                         } else null
                     },
+                    inAccount = true,
                 )
             }
             .filter { it.machineId.isNotEmpty() }

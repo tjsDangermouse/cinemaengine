@@ -33,6 +33,7 @@ class PlexAccount(context: Context) {
 
     @Volatile private var memoryToken: String? = null
     @Volatile private var memoryUser: String? = null
+    @Volatile private var memoryServers: List<PlexServerRecord> = emptyList()
 
     val persistent: Boolean get() = secure != null
 
@@ -47,7 +48,20 @@ class PlexAccount(context: Context) {
     val token: String? get() = secure?.getString("token", null) ?: memoryToken
     val userName: String? get() = secure?.getString("user", null) ?: memoryUser
 
+    /**
+     * The servers plex.tv last listed for this account, with their tokens, so films still play when
+     * plex.tv can't be reached. Kept like the account token: encrypted, or in memory only.
+     */
+    var confirmedServers: List<PlexServerRecord>
+        get() = secure?.getString("servers", null)?.let { json -> runCatching { PlexTrust.fromJson(json) }.getOrNull() } ?: memoryServers
+        set(v) {
+            val s = secure
+            if (s != null) s.edit().putString("servers", PlexTrust.toJson(v)).apply() else memoryServers = v
+        }
+
     fun signIn(token: String, user: String) {
+        // Another account's servers are not this one's.
+        forgetConfirmedServers()
         val s = secure
         if (s != null) s.edit().putString("token", token).putString("user", user).apply()
         else {
@@ -57,7 +71,13 @@ class PlexAccount(context: Context) {
         DiagnosticsLog.i("plex", "Signed in", mapOf("stored" to if (s != null) "encrypted" else "memory only"))
     }
 
+    private fun forgetConfirmedServers() {
+        secure?.edit()?.remove("servers")?.apply()
+        memoryServers = emptyList()
+    }
+
     fun signOut() {
+        forgetConfirmedServers()
         secure?.edit()?.remove("token")?.remove("user")?.apply()
         memoryToken = null
         memoryUser = null

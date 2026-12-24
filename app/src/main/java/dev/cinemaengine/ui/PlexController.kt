@@ -21,6 +21,7 @@ import dev.cinemaengine.provider.plex.PlexPart
 import dev.cinemaengine.provider.plex.PlexSection
 import dev.cinemaengine.provider.plex.PlexServer
 import dev.cinemaengine.provider.plex.PlexServerRecord
+import dev.cinemaengine.provider.plex.PlexTrust
 import dev.cinemaengine.provider.plex.PlexStream
 import dev.cinemaengine.provider.plex.PlexVersions
 import dev.cinemaengine.provider.plex.PlexTv
@@ -225,17 +226,17 @@ class PlexController(private val app: Application, private val scope: CoroutineS
             val (fromTv, fromGdm, fromManual) = kotlinx.coroutines.coroutineScope {
                 val tvJob = async {
                     if (token == null) emptyList() else try {
-                        tv.servers(token)
+                        tv.servers(token).also { if (account.token == token) account.confirmedServers = it }
                     } catch (e: PlexHttpException) {
                         if (e.code == 401) {
                             account.signOut()
                             _account.value = AccountState(null, account.persistent, "plex.tv no longer accepts this sign-in (HTTP 401). Sign in again.")
                         }
                         synchronized(problems) { problems += "plex.tv server list: ${message(e)}" }
-                        emptyList()
+                        account.confirmedServers // none after a 401, which signed out
                     } catch (e: Exception) {
                         synchronized(problems) { problems += "plex.tv server list: ${message(e)}" }
-                        emptyList()
+                        account.confirmedServers
                     }
                 }
                 val gdmJob = async { gdmSearch(problems) }
@@ -252,7 +253,7 @@ class PlexController(private val app: Application, private val scope: CoroutineS
                 }
                 Triple(tvJob.await(), gdmJob.await(), manualJobs.awaitAll().filterNotNull())
             }
-            val merged = merge(fromTv, fromGdm, fromManual)
+            val merged = PlexTrust.merge(fromTv, fromGdm, fromManual, lastServer = account.lastServer)
             _servers.value = merged
             val summary = "${merged.size} server(s): ${fromTv.size} from your Plex account, ${fromGdm.size} answered on the local network (GDM), ${fromManual.size} added by address."
             DiagnosticsLog.i(
@@ -266,17 +267,16 @@ class PlexController(private val app: Application, private val scope: CoroutineS
 
     /**
      * Opens the last-used server when nothing is connected yet (at start-up and after signing in),
-     * or the only server found if none was ever chosen. Stays on the current screen: Home shows
+     * or the account's only server if none was ever chosen ([PlexTrust.autoConnect]). Stays on the current screen: Home shows
      * the progress and the result.
      */
     private fun autoConnect(servers: List<PlexServerRecord>) {
         if (_server.value != null || _connect.value?.running == true) return
-        val last = account.lastServer
-        val record = servers.firstOrNull { it.machineId == last } ?: servers.singleOrNull()?.takeIf { last == null } ?: run {
-            endStartup(if (servers.isEmpty()) "no server found" else "no last-used server among ${servers.size}")
+        val record = PlexTrust.autoConnect(servers, account.lastServer) ?: run {
+            endStartup(if (servers.isEmpty()) "no server found" else "no server to open by itself among ${servers.size}")
             return
         }
-        DiagnosticsLog.i("plex", "Connecting to the last-used server", mapOf("server" to record.name))
+        DiagnosticsLog.i("plex", "Connecting without being asked", mapOf("server" to record.name))
         openServer(record, fromUser = false)
     }
 
@@ -285,34 +285,13 @@ class PlexController(private val app: Application, private val scope: CoroutineS
         val lock = runCatching { wifi?.createMulticastLock("cinemaengine-gdm")?.apply { setReferenceCounted(false); acquire() } }.getOrNull()
         return try {
             PlexGdm.search(GDM_WINDOW_MS) { r -> DiagnosticsLog.i("plex", "GDM reply", mapOf("name" to r.name, "host" to r.host, "port" to r.port, "version" to r.version)) }
-                .map { r -> PlexServerRecord(r.machineId, r.name, r.version, null, null, false, listOf(PlexConnection(r.uri, true, false, "GDM"))) }
+                .map { r -> PlexServerRecord(r.machineId, r.name, r.version, null, null, false, listOf(PlexConnection(r.uri, true, false, PlexConnection.GDM))) }
         } catch (e: Exception) {
             synchronized(problems) { problems += "Local discovery (GDM): ${message(e)}" }
             emptyList()
         } finally {
             runCatching { lock?.release() }
         }
-    }
-
-    private fun merge(vararg lists: List<PlexServerRecord>): List<PlexServerRecord> {
-        val byId = LinkedHashMap<String, PlexServerRecord>()
-        lists.forEach { list ->
-            list.forEach { r ->
-                val prev = byId[r.machineId]
-                byId[r.machineId] = if (prev == null) r else prev.copy(
-                    name = prev.name.ifEmpty { r.name },
-                    version = prev.version.ifEmpty { r.version },
-                    owned = prev.owned ?: r.owned,
-                    accessToken = prev.accessToken ?: r.accessToken,
-                    httpsRequired = prev.httpsRequired || r.httpsRequired,
-                    connections = (prev.connections + r.connections).distinctBy { it.uri.lowercase() },
-                )
-            }
-        }
-        val last = account.lastServer
-        return byId.values.sortedWith(
-            compareByDescending<PlexServerRecord> { it.machineId == last }.thenByDescending { it.owned == true }.thenBy { it.name.lowercase() },
-        )
     }
 
     data class ConnectAttempt(val connection: PlexConnection, val ok: Boolean, val result: String)
@@ -373,7 +352,7 @@ class PlexController(private val app: Application, private val scope: CoroutineS
                 endStartup("could not connect to ${record.name}")
                 return@launch
             }
-            val token = record.accessToken ?: account.token
+            val token = PlexTrust.tokenFor(record, account.token)
             val server = PlexServer(
                 machineId = record.machineId, name = record.name, version = record.version,
                 baseUrl = chosen.connection.uri.trimEnd('/'), token = token, identity = account.identity, connection = chosen.connection,
@@ -410,10 +389,10 @@ class PlexController(private val app: Application, private val scope: CoroutineS
                 val id = PlexServer.probe(uri, account.identity)
                 account.addManualServer(uri)
                 DiagnosticsLog.i("plex", "Server added by address", mapOf("address" to Redact.url(uri), "name" to id.name, "version" to id.version))
-                val known = _servers.value.firstOrNull { it.machineId == id.machineId }
+                val known = (_servers.value + account.confirmedServers).filter { it.machineId == id.machineId }.maxByOrNull { it.inAccount }
                 val record = known?.copy(connections = (listOf(PlexConnection(uri, true, false, "address")) + known.connections).distinctBy { it.uri.lowercase() })
                     ?: PlexServerRecord(id.machineId, id.name.ifEmpty { uri }, id.version, null, null, false, listOf(PlexConnection(uri, true, false, "address")))
-                _servers.value = merge(listOf(record), _servers.value)
+                _servers.value = PlexTrust.merge(listOf(record), _servers.value, lastServer = account.lastServer)
                 _addServer.value = AddServerState()
                 onMain { host.back() }
                 openServer(record)
@@ -452,7 +431,12 @@ class PlexController(private val app: Application, private val scope: CoroutineS
                 server.sections()
             } catch (e: Exception) {
                 val hint = if (e is PlexHttpException && e.code == 401) {
-                    if (server.signedIn) " The server refused this account's token." else " This server needs a Plex sign-in."
+                    when {
+                        server.signedIn -> " The server refused this account's token."
+                        account.token == null -> " This server needs a Plex sign-in."
+                        else -> " This server isn't confirmed as one of your Plex account's, so your sign-in was not sent to it. " +
+                            "If it is yours, check the internet connection and search for servers again."
+                    }
                 } else ""
                 _home.update { it.copy(loading = false, error = "Could not list the libraries: ${message(e)}.$hint") }
                 endStartup("could not list the libraries")

@@ -37,6 +37,7 @@ CinemaEngine was made to stop that. It wraps the original audio in the standard 
 ## Requirements
 
 - **An Amazon Fire TV Stick 4K Plus.** It is the only device CinemaEngine has been tested on. Other Fire TV and Android TV devices may work, but no promises.
+- **Needs Fire OS 8 / Android 11 or later**, on a device that runs 32-bit ARM apps.
 - **A Plex Media Server on your home network** (or a DLNA/UPnP server). Films stored on the Fire TV itself or on a USB drive aren't supported.
 - **An AV receiver** to get the full surround sound.
 - **A fast home network.** A 4K Blu-ray copy needs a steady 60-100 Mb/s. Use wired Ethernet (with an adapter) or strong 5 GHz Wi-Fi.

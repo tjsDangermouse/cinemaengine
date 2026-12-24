@@ -78,7 +78,8 @@ import dev.cinemaengine.ui.TechTags
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-private const val OVERLAY_MS = 6000L
+/** How long the controls stay up after the last key. */
+private const val OVERLAY_MS = 3000L
 /** How long the player must have been waiting before the ring appears, so quick seeks show nothing. */
 private const val RING_DELAY_MS = 600L
 
@@ -125,12 +126,13 @@ fun PlayerScreen(vm: AppViewModel) {
     val recovering by vm.playerRecovering.collectAsState()
     val failure = error ?: playerFailure?.takeUnless { recovering }?.toString() ?: statusFailure?.takeUnless { recovering } ?: videoFailure
     val paused = playState == AudioEngine.State.PAUSED
-    // Back hides the controls, even while paused; any other key brings them back.
+    // Back hides the controls while playing (while paused it stops the film); any other key brings them back.
     var dismissed by remember { mutableStateOf(false) }
-    // The start is covered (black, the gold ring, no text) until the first picture is up and the
+    // The start is covered (plain black: no ring, no text) until the first picture is up and the
     // sound has started, or something fails. Every wait in the engine is bounded and ends in a
-    // failure, so the cover can't stay up for ever. Seeks and buffering show the same ring over
-    // the held frame. Only failures are shown as text.
+    // failure, so the cover can't stay up for ever. No ring here: the TV blanks for a moment while
+    // it switches to the film's mode, which made a ring look as if it came up twice. Seeks and
+    // buffering later show the ring over the held frame. Only failures are shown as text.
     var started by remember { mutableStateOf(false) }
     val hasVideo = session?.info?.video?.isNotEmpty() == true
     val firstPicture = !hasVideo || framesShown
@@ -215,12 +217,17 @@ fun PlayerScreen(vm: AppViewModel) {
             }
         }
     }
-    // Back, in order: close a panel, then hide the controls, then (nothing showing) stop the film,
-    // which the app-wide BackHandler does. Handled here on the key itself: with focus inside a
-    // panel, Compose swallows Back before it reaches a BackHandler (seen on the emulator).
-    val backIsOurs = scrubUs != null || panel != null || upNext != null || (overlay && failure == null)
+    // Back, in order: cancel a scrub, close a panel, cancel Up next, then hide the controls while
+    // playing; otherwise (paused, an error showing, or nothing showing) stop the film and go back to where it was
+    // started. Handled here on the key itself: with focus inside a panel, Compose swallows Back
+    // before it reaches a BackHandler, and with a control focused an unhandled Back only clears the
+    // focus, so stopping took a second press (both seen on the emulator). With nothing showing, the
+    // app-wide BackHandler stops the film.
+    val backIsOurs = scrubUs != null || panel != null || upNext != null || overlay
     fun onBack() {
-        if (scrubUs != null) scrubCancel() else if (panel != null) closePanel() else if (upNext != null) vm.cancelUpNext() else {
+        if (scrubUs != null) scrubCancel() else if (panel != null) closePanel() else if (upNext != null) vm.cancelUpNext()
+        else if (paused || failure != null) vm.back()
+        else {
             dismissed = true
             lastKeyMs = 0
         }
@@ -324,8 +331,8 @@ fun PlayerScreen(vm: AppViewModel) {
                 controlsShowing = overlay || panel?.choice == true,
             )
 
-            // While the player waits (seeking, buffering, restarting the sound), the gold ring turns
-            // over the held frame once the wait has lasted RING_DELAY_MS. No text: only failures are
+            // Once the film has started, while the player waits (seeking, buffering, restarting the
+            // sound), the gold ring turns over the held frame once the wait has lasted RING_DELAY_MS. No text: only failures are
             // shown as text.
             val waiting = failure == null && (phase != null || playState == AudioEngine.State.BUFFERING ||
                 playState == AudioEngine.State.STARTING || playState == AudioEngine.State.IDLE)
@@ -338,7 +345,7 @@ fun PlayerScreen(vm: AppViewModel) {
                 }
             }
             if (!started) {
-                Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) { LoadingRing() }
+                Box(Modifier.fillMaxSize().background(Color.Black))
             } else if (waiting && showRing) {
                 LoadingRing(Modifier.align(Alignment.Center))
             }

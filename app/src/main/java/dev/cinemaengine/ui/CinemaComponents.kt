@@ -32,6 +32,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.focusProperties
@@ -620,20 +621,26 @@ fun PillButton(
     compact: Boolean = false,
     /** Read out for an icon-only button (empty [text]). */
     description: String? = null,
+    /**
+     * Working (e.g. the film is opening): drawn gold with three dots turning on one after another
+     * in place of the icon and text, at the same width, and not pressable meanwhile.
+     */
+    busy: Boolean = false,
 ) {
     val shape = if (text.isEmpty()) RoundedCornerShape(50) else RoundedCornerShape(9.dp)
     var focused by remember { mutableStateOf(false) }
     Surface(
-        onClick = onClick,
+        // Busy, it stays "enabled" (a disabled Surface fades what it draws) but can't be pressed or focused.
+        onClick = { if (!busy) onClick() },
         enabled = enabled,
         // Disabled controls are skipped by D-pad navigation instead of trapping focus.
-        modifier = modifier.height(if (compact) 34.dp else if (primary) 44.dp else 42.dp).focusProperties { canFocus = enabled }.onFocusChanged { focused = it.hasFocus },
+        modifier = modifier.height(if (compact) 34.dp else if (primary) 44.dp else 42.dp).focusProperties { canFocus = enabled && !busy }.onFocusChanged { focused = it.hasFocus },
         shape = ClickableSurfaceDefaults.shape(shape),
         colors = ClickableSurfaceDefaults.colors(
             // Follows the real focus state too (Surface's own can be missed when focus is requested
             // as a screen appears), so a focused button is never drawn unfocused.
-            containerColor = if (focused) Palette.Accent else if (selected) Palette.Accent.copy(alpha = 0.2f) else Palette.Key,
-            contentColor = if (focused) Palette.Background else if (selected) Palette.Accent else Palette.Text,
+            containerColor = if (focused || busy) Palette.Accent else if (selected) Palette.Accent.copy(alpha = 0.2f) else Palette.Key,
+            contentColor = if (focused || busy) Palette.Background else if (selected) Palette.Accent else Palette.Text,
             focusedContainerColor = Palette.Accent,
             focusedContentColor = Palette.Background,
             pressedContainerColor = Palette.Accent,
@@ -643,8 +650,10 @@ fun PillButton(
         ),
         scale = ClickableSurfaceDefaults.scale(focusedScale = 1.04f),
     ) {
+      Box(Modifier.fillMaxHeight(), contentAlignment = Alignment.Center) {
         Row(
-            Modifier.fillMaxHeight().padding(horizontal = if (text.isEmpty()) (if (compact) 8.dp else 11.dp) else if (compact) 14.dp else if (primary) 28.dp else 24.dp),
+            // Kept (invisible) while busy, so the button keeps its width.
+            Modifier.fillMaxHeight().graphicsLayer { alpha = if (busy) 0f else 1f }.padding(horizontal = if (text.isEmpty()) (if (compact) 8.dp else 11.dp) else if (compact) 14.dp else if (primary) 28.dp else 24.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (icon != null) Icon(icon, contentDescription = text.ifEmpty { description }, modifier = Modifier.size(if (compact) 18.dp else if (text.isEmpty()) 22.dp else 20.dp))
@@ -655,6 +664,9 @@ fun PillButton(
                 )
             }
         }
+        // The same colour as the text of a focused button.
+        if (busy) LoadingDots(Palette.Background)
+      }
     }
 }
 

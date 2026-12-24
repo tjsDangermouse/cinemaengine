@@ -308,8 +308,30 @@ fun InitialFocus(requester: androidx.compose.ui.focus.FocusRequester, vararg key
 }
 
 /**
+ * Three dots that turn on one after another (one at once, two, three, then none) and repeat: a button's
+ * "working" sign, in [color]. The animation is read only when drawing, so it doesn't recompose.
+ */
+@Composable
+fun LoadingDots(color: Color, modifier: Modifier = Modifier) {
+    val step by androidx.compose.animation.core.rememberInfiniteTransition(label = "dots").animateFloat(
+        initialValue = 0f, targetValue = 4f, label = "step",
+        animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+            androidx.compose.animation.core.tween(1400, easing = androidx.compose.animation.core.LinearEasing),
+        ),
+    )
+    androidx.compose.foundation.Canvas(modifier.size(width = 52.dp, height = 12.dp)) {
+        val r = size.height / 2
+        val gap = (size.width - 6 * r) / 2
+        val lit = (step.toInt() + 1) % 4  // 1, 2, 3, then 0 dots showing
+        for (i in 0 until 3) {
+            if (i < lit) drawCircle(color, r, androidx.compose.ui.geometry.Offset(r + i * (2 * r + gap), r))
+        }
+    }
+}
+
+/**
  * The loading ring: a gold arc (the logo's "Engine" gold) turning round a faint track, no text.
- * Shown on black while a film opens, and over the held frame while the player seeks or buffers.
+ * Shown over the held frame while the player seeks or buffers (not while a film opens: that is plain black).
  */
 @Composable
 fun LoadingRing(modifier: Modifier = Modifier) {

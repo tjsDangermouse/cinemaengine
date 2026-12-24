@@ -50,7 +50,6 @@ import dev.cinemaengine.ui.AppViewModel
 import dev.cinemaengine.ui.CinemaIcons
 import dev.cinemaengine.ui.HeroBackdrop
 import dev.cinemaengine.ui.InitialFocus
-import dev.cinemaengine.ui.LoadingRing
 import dev.cinemaengine.ui.NavTab
 import dev.cinemaengine.ui.Palette
 import dev.cinemaengine.ui.PersonCard
@@ -212,14 +211,13 @@ private fun ServerHome(vm: AppViewModel, server: PlexServer, featuredKey: String
                                 val resume = hero.viewOffsetMs?.takeIf { it > 0 }
                                 PillButton(
                                     when {
-                                        opening != null -> "Opening…"
                                         !hero.isPlayable -> "Open"
                                         resume != null -> "Resume"
                                         hero.type == "episode" -> "Watch episode"
                                         else -> "Watch film"
                                     },
                                     { vm.plex.playFromHome(hero) }, Modifier.focusRequester(watch),
-                                    icon = CinemaIcons.Play, primary = true, enabled = opening == null,
+                                    icon = CinemaIcons.Play, primary = true, busy = opening != null,
                                 )
                                 // A film part-way through can start again from the beginning.
                                 if (resume != null && hero.isPlayable) {
@@ -371,17 +369,16 @@ private val FilmRowAbove = 56.dp
 private val FilmRowBelow = 56.dp
 
 /**
- * Covers the screen while a film opens: black, with the gold ring turning in the middle, no text.
- * The Player keeps the same cover up until the first picture. It holds the focus so the remote can't move around the page hidden behind it.
+ * While a film opens, the page stays in view (the Watch button shows turning dots) under this
+ * invisible layer, which holds the focus: the Watch button is disabled meanwhile and can't hold
+ * it, and the remote mustn't move around the page. No ring: the Player then shows plain black
+ * until the first picture.
  */
 @Composable
 private fun OpeningCover() {
     val hold = remember { FocusRequester() }
     InitialFocus(hold, Unit)
-    Box(
-        Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color.Black).focusRequester(hold).focusable(),
-        contentAlignment = Alignment.Center,
-    ) { LoadingRing() }
+    Box(Modifier.fillMaxSize().focusRequester(hold).focusable())
 }
 
 /** A Home row's heading, as Plex writes it: "CONTINUE WATCHING — Server". */

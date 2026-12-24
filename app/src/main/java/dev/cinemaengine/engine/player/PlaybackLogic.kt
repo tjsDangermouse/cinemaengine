@@ -22,11 +22,14 @@ object ChapterNav {
         return if (posUs - chapters[i].startUs > RESTART_WINDOW_US || i == 0) chapters[i] else chapters[i - 1]
     }
 
+    /**
+     * The Player's chapter label: only where it is, "Chapter 3/12". Chapter names are left out:
+     * many files name them by their start time ("00:05:00.000"), which says nothing new.
+     */
     fun label(chapters: List<Chapter>, posUs: Long): String? {
         val i = current(chapters, posUs)
         if (i < 0) return null
-        val t = chapters[i].title.ifBlank { "Chapter ${i + 1}" }
-        return "$t (${i + 1}/${chapters.size})"
+        return "Chapter ${i + 1}/${chapters.size}"
     }
 }
 

@@ -154,7 +154,7 @@ fun PlayerScreen(vm: AppViewModel) {
     val infoButton = remember { FocusRequester() }
     val versionButton = remember { FocusRequester() }
     val timeline = remember { FocusRequester() }
-    // Left/Right with the controls hidden open them on the timeline, already scrubbing (as Plex does).
+    // Left/Right with the controls hidden open them on the timeline, already scrubbing (as Plex does); Up opens them on the timeline.
     var openOnTimeline by remember { mutableStateOf(false) }
     InitialFocus(if (openOnTimeline) timeline else playPause, overlay)
 
@@ -292,13 +292,14 @@ fun PlayerScreen(vm: AppViewModel) {
                 Key.MediaRewind -> { vm.seekBy(-10_000_000); return@onPreviewKeyEvent true }
             }
             if (hidden && panel == null) {
-                // Controls hidden: Left and Right bring them up on the timeline, already moving;
-                // any other key (but Back) only shows them.
+                // Controls hidden: Left and Right bring them up on the timeline, already moving; Up
+                // brings them up on the timeline; any other key (but Back) shows them on Play/Pause.
                 when (ev.key) {
                     Key.DirectionLeft, Key.DirectionRight -> {
                         openOnTimeline = true
                         scrubMove(ev.key == Key.DirectionRight, held = false)
                     }
+                    Key.DirectionUp -> openOnTimeline = true
                 }
                 return@onPreviewKeyEvent true
             }
@@ -478,12 +479,10 @@ private fun TransportOverlay(
         }
         Row(Modifier.padding(top = 16.dp).focusGroup(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
             if (chapters.isNotEmpty()) PillButton("", { vm.previousChapter() }, icon = CinemaIcons.SkipPrevious)
-            PillButton("", { vm.seekBy(-10_000_000) }, icon = CinemaIcons.Rewind)
             PillButton(
                 "", { vm.pauseResume() }, Modifier.focusRequester(playPause),
                 icon = if (paused) CinemaIcons.Play else CinemaIcons.Pause, primary = true,
             )
-            PillButton("", { vm.seekBy(30_000_000) }, icon = CinemaIcons.Forward)
             if (chapters.isNotEmpty()) PillButton("", { vm.nextChapter() }, icon = CinemaIcons.SkipNext)
             Spacer(Modifier.width(24.dp))
             Spacer(Modifier.weight(1f))

@@ -308,26 +308,35 @@ fun InitialFocus(requester: androidx.compose.ui.focus.FocusRequester, vararg key
 }
 
 /**
- * Three dots that turn on one after another (one at once, two, three, then none) and repeat: a button's
- * "working" sign, in [color]. The animation is read only when drawing, so it doesn't recompose.
+ * Three dots, a button's "working" sign, in [color]: the first lights and stays lit, then the
+ * second and the third take turns beside it (1, 2, 3, 2, 3...). The step is read only when
+ * drawing, so it doesn't recompose.
  */
 @Composable
 fun LoadingDots(color: Color, modifier: Modifier = Modifier) {
-    val step by androidx.compose.animation.core.rememberInfiniteTransition(label = "dots").animateFloat(
-        initialValue = 0f, targetValue = 4f, label = "step",
-        animationSpec = androidx.compose.animation.core.infiniteRepeatable(
-            androidx.compose.animation.core.tween(1400, easing = androidx.compose.animation.core.LinearEasing),
-        ),
-    )
-    androidx.compose.foundation.Canvas(modifier.size(width = 52.dp, height = 12.dp)) {
-        val r = size.height / 2
-        val gap = (size.width - 6 * r) / 2
-        val lit = (step.toInt() + 1) % 4  // 1, 2, 3, then 0 dots showing
-        for (i in 0 until 3) {
-            if (i < lit) drawCircle(color, r, androidx.compose.ui.geometry.Offset(r + i * (2 * r + gap), r))
+    val step = androidx.compose.runtime.remember { androidx.compose.runtime.mutableIntStateOf(0) }
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        while (true) {
+            kotlinx.coroutines.delay(DOT_STEP_MS)
+            step.intValue++
         }
     }
+    androidx.compose.foundation.Canvas(modifier.size(width = 52.dp, height = 12.dp)) {
+        val lit = loadingDotsLit(step.intValue)
+        val r = size.height / 2
+        val gap = (size.width - 6 * r) / 2
+        for (k in lit) drawCircle(color, r, androidx.compose.ui.geometry.Offset(r + k * (2 * r + gap), r))
+    }
 }
+
+/**
+ * Which of [LoadingDots]' dots (0, 1, 2) show at [step] (0, 1, 2…): the first alone, then the
+ * first with the second, the first with the third, the first with the second…
+ */
+internal fun loadingDotsLit(step: Int): List<Int> = if (step <= 0) listOf(0) else if (step % 2 == 1) listOf(0, 1) else listOf(0, 2)
+
+/** How long each step of [LoadingDots] shows. */
+private const val DOT_STEP_MS = 400L
 
 /**
  * The loading ring: a gold arc (the logo's "Engine" gold) turning round a faint track, no text.

@@ -23,8 +23,8 @@ class PlaybackLogicTest {
         assertEquals(300 * s, ChapterNav.previous(chapters, 400 * s)?.startUs)
         assertEquals(0L, ChapterNav.previous(chapters, 301 * s)?.startUs)
         assertEquals(0L, ChapterNav.previous(chapters, 1 * s)?.startUs)
-        assertEquals("Chapter 2 (2/3)", ChapterNav.label(chapters, 400 * s))
-        assertEquals("Finale (3/3)", ChapterNav.label(chapters, 950 * s))
+        assertEquals("Chapter 2/3", ChapterNav.label(chapters, 400 * s))
+        assertEquals("Chapter 3/3", ChapterNav.label(chapters, 950 * s))
         assertNull(ChapterNav.label(emptyList(), 5 * s))
     }
 

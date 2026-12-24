@@ -175,10 +175,13 @@ private fun ServerHome(vm: AppViewModel, server: PlexServer, featuredKey: String
         TopNav(vm, if (filmPage) null else NavTab.HOME, selectedFocus = homeTab) // a film page belongs to no tab
         // On a TV, Compose scrolls a list so the focused control sits a third of the way down ("pivot"),
         // which pushed the film page's title off the top. The film page scrolls only as far as it must,
-        // and returns to the top whenever the focus is back on the buttons. The rows keep the TV behaviour.
+        // keeping a margin round the focused card (see filmPageScroll), and returns to the top whenever
+        // the focus is back on the buttons. The rows keep the TV behaviour.
         val tvScroll = LocalBringIntoViewSpec.current
         val scope = rememberCoroutineScope()
-        CompositionLocalProvider(LocalBringIntoViewSpec provides if (filmPage) MinimalScroll else tvScroll) {
+        val density = androidx.compose.ui.platform.LocalDensity.current
+        val filmScroll = remember(density) { with(density) { filmPageScroll(FilmRowAbove.toPx(), FilmRowBelow.toPx()) } }
+        CompositionLocalProvider(LocalBringIntoViewSpec provides if (filmPage) filmScroll else tvScroll) {
         // Home: Up from the first row to the tab bar puts the rows back at the top.
         var rowsHadFocus by remember { mutableStateOf(false) }
         val backToTop = if (filmPage) Modifier else Modifier.onFocusChanged {
@@ -333,9 +336,32 @@ private fun ServerHome(vm: AppViewModel, server: PlexServer, featuredKey: String
 /** How many Continue watching cards Home shows: the most recent ones. */
 private const val CONTINUE_MAX = 3
 
-/** Scrolls only as far as needed to show the focused control (Compose's non-TV default). */
+/**
+ * The film page's scrolling: only as far as needed to show the focused card, like Compose's non-TV
+ * default, but with room round it. Scrolled only to its edge, a Cast or More like this card sat
+ * flush with the bottom of the screen, where the TV's overscan cut it off (24 Dec). [above] keeps
+ * the row's heading in view on the way back up; [below] keeps the card clear of the bottom edge.
+ * One request per move (the card's own), so there is no second target to jiggle between.
+ */
 @OptIn(ExperimentalFoundationApi::class)
-private val MinimalScroll = object : BringIntoViewSpec {}
+private fun filmPageScroll(above: Float, below: Float) = object : BringIntoViewSpec {
+    override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float {
+        val start = offset - above
+        val end = offset + size + below
+        return when {
+            start >= 0f && end <= containerSize -> 0f // already in view with its margins
+            end - start > containerSize -> offset - above // taller than the screen: show its top
+            start < 0f -> start
+            else -> end - containerSize
+        }
+    }
+}
+
+/** Room above a focused film page card: its row's heading ("Cast", "More like this") and a little more. */
+private val FilmRowAbove = 56.dp
+
+/** Room below a focused film page card, clear of the part of the picture a TV may crop. */
+private val FilmRowBelow = 56.dp
 
 /**
  * Covers the screen while a film opens: black, with the gold ring turning in the middle, no text.

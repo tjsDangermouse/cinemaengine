@@ -1,5 +1,7 @@
 package dev.cinemaengine.ui.screens
 
+import android.content.Context
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,6 +22,7 @@ import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -28,9 +31,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -64,6 +75,8 @@ import dev.cinemaengine.ui.Screen
 import dev.cinemaengine.ui.ScreenTitle
 import dev.cinemaengine.ui.SectionTitle
 import dev.cinemaengine.ui.TvTextField
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 
 fun plexServerSubtitle(r: PlexServerRecord): String = listOfNotNull(
     when (r.owned) { true -> "your server"; false -> "shared with you"; null -> null },
@@ -175,6 +188,8 @@ fun PlexAddServerScreen(vm: AppViewModel) {
 
 // ---------------------------------------------------------------------------------- browse grid
 
+private const val GRID_NAV_HINT_SEEN = "grid_navigation_hint_seen"
+
 @Composable
 fun PlexBrowseScreen(vm: AppViewModel, screen: Screen.PlexBrowse) {
     val all by vm.plex.browse.collectAsState()
@@ -212,13 +227,55 @@ fun PlexBrowseScreen(vm: AppViewModel, screen: Screen.PlexBrowse) {
     val wide = st.items.isNotEmpty() && st.items.all { it.type == "episode" }
     val home by vm.plex.home.collectAsState()
     val root = screen.sectionKey != null
+    val collections = screen.path.endsWith("/collections")
+    val tab = if (!root) screen.tab else if (collections) NavTab.COLLECTIONS else NavTab.LIBRARY
+    val headerFocus = remember(screen.path) { FocusRequester() }
+    val submenuFocus = remember(screen.path) { FocusRequester() }
+    var shortcutReturn by remember(screen.path) { mutableStateOf<FocusRequester?>(null) }
+    val context = LocalContext.current
+    val hintPrefs = remember(context) { context.getSharedPreferences("navigation", Context.MODE_PRIVATE) }
+    var hintSeen by remember(hintPrefs) { mutableStateOf(hintPrefs.getBoolean(GRID_NAV_HINT_SEEN, false)) }
+    var showHint by remember(screen.path) { mutableStateOf(false) }
+    fun markHintSeen() {
+        if (!hintSeen) {
+            hintSeen = true
+            hintPrefs.edit().putBoolean(GRID_NAV_HINT_SEEN, true).apply()
+        }
+    }
+    LaunchedEffect(screen.path, root) {
+        if (!root || hintSeen) return@LaunchedEffect
+        snapshotFlow { grid.firstVisibleItemIndex }.first { it >= 12 }
+        if (!hintSeen) {
+            markHintSeen()
+            showHint = true
+            delay(6_000)
+            showHint = false
+        }
+    }
     Column(Modifier.fillMaxSize()) {
         // A page below the tabs (a collection, show or season) keeps the bar, with the tab it was opened under.
-        TopNav(vm, if (!root) screen.tab else if (screen.path.endsWith("/collections")) NavTab.COLLECTIONS else NavTab.LIBRARY)
+        TopNav(
+            vm, tab,
+            modifier = Modifier.onPreviewKeyEvent {
+                it.key == Key.DirectionDown && it.type == KeyEventType.KeyDown &&
+                    shortcutReturn != null && runCatching { submenuFocus.requestFocus() }.isSuccess
+            },
+            selectedFocus = if (root) headerFocus else null,
+        )
         Column(Modifier.fillMaxSize().padding(start = ContentStart, end = ContentStart, top = 18.dp)) {
         if (root) {
-            val collections = screen.path.endsWith("/collections")
-            Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(bottom = 10.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.padding(bottom = 10.dp).onPreviewKeyEvent {
+                    if (it.key != Key.DirectionDown || it.type != KeyEventType.KeyDown) {
+                        return@onPreviewKeyEvent false
+                    }
+                    val card = shortcutReturn ?: return@onPreviewKeyEvent false
+                    shortcutReturn = null
+                    runCatching { card.requestFocus() }.isSuccess
+                },
+            ) {
                 Column(Modifier.padding(end = 16.dp)) {
                     Text(if (collections) "Collections" else screen.title, fontSize = 30.sp, fontWeight = FontWeight.Bold, color = Palette.Text)
                     Text(
@@ -227,10 +284,20 @@ fun PlexBrowseScreen(vm: AppViewModel, screen: Screen.PlexBrowse) {
                     )
                 }
                 // One chip per film or TV library, then Search.
-                home.sections.filter { it.supported }.takeIf { it.size > 1 }?.forEach { sec ->
-                    PillButton(sec.title, { if (sec.key != screen.sectionKey) vm.plex.openLibrary(sec, collections) }, selected = sec.key == screen.sectionKey)
+                val sections = home.sections.filter { it.supported }.takeIf { it.size > 1 }.orEmpty()
+                sections.forEach { sec ->
+                    val selected = sec.key == screen.sectionKey
+                    PillButton(
+                        sec.title, { if (!selected) vm.plex.openLibrary(sec, collections) },
+                        modifier = if (selected) Modifier.focusRequester(submenuFocus) else Modifier,
+                        selected = selected,
+                    )
                 }
-                PillButton("Search", { vm.navigate(Screen.PlexSearch) }, icon = CinemaIcons.Search)
+                PillButton(
+                    "Search", { vm.navigate(Screen.PlexSearch) },
+                    modifier = if (sections.none { it.key == screen.sectionKey }) Modifier.focusRequester(submenuFocus) else Modifier,
+                    icon = CinemaIcons.Search,
+                )
             }
         } else {
             Column(Modifier.padding(bottom = 10.dp)) {
@@ -254,6 +321,7 @@ fun PlexBrowseScreen(vm: AppViewModel, screen: Screen.PlexBrowse) {
         }
         // New cards fill in a few per frame, grey until then, so flying down the grid never stalls it.
         val fillBudget = rememberCardFillBudget(screen.path)
+        Box(Modifier.fillMaxSize()) {
         CompositionLocalProvider(LocalCardFillBudget provides fillBudget) {
         LazyVerticalGrid(
             columns = GridCells.Adaptive(if (wide) 266.dp else 166.dp),
@@ -266,11 +334,25 @@ fun PlexBrowseScreen(vm: AppViewModel, screen: Screen.PlexBrowse) {
             modifier = Modifier.fillMaxSize(),
         ) {
             itemsIndexed(st.items, key = { i, it -> "$i:${it.ratingKey}" }) { i, item ->
+                var cardModifier = if (i == restoreIndex) Modifier.focusRequester(focus) else Modifier
+                if (root) {
+                    val cardFocus = remember { FocusRequester() }
+                    cardModifier = cardModifier.focusRequester(cardFocus).onPreviewKeyEvent {
+                        if (it.key != Key.Menu) return@onPreviewKeyEvent false
+                        if (it.type == KeyEventType.KeyUp && runCatching { headerFocus.requestFocus() }.isSuccess) {
+                            shortcutReturn = cardFocus
+                            markHintSeen()
+                            showHint = false
+                        }
+                        true
+                    }
+                }
                 PlexCard(
                     server, item, { vm.plex.openItem(item) },
-                    modifier = if (i == restoreIndex) Modifier.focusRequester(focus) else Modifier,
+                    modifier = cardModifier,
                     wide = wide,
                     onFocused = {
+                        shortcutReturn = null
                         st.focusIndex = i
                         vm.plex.warmFilmPage(item)
                         if (i >= st.items.size - 12) vm.plex.loadMore(screen.path)
@@ -288,6 +370,17 @@ fun PlexBrowseScreen(vm: AppViewModel, screen: Screen.PlexBrowse) {
                     else -> Spacer(Modifier.height(1.dp))
                 }
             }
+        }
+        }
+        if (showHint) {
+            Text(
+                "Press Menu (☰) for navigation",
+                modifier = Modifier.align(Alignment.BottomEnd).padding(12.dp)
+                    .background(Palette.Panel, RoundedCornerShape(8.dp))
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                fontSize = 14.sp,
+                color = Palette.Text,
+            )
         }
         }
     }
